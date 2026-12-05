@@ -92,6 +92,7 @@ Not yet run. KiCad 10.0.7 (6 October 2026) and 10.0.8 carry the net-class fix, s
 | Date | Platform | KiCad | G1 | G2 | G3 | G3b | Apply / restore | First-run calls (board) |
 |---|---|---|---|---|---|---|---|---|
 | 2026-12-05 | macOS | 10.0.8 | 2.797 mm, 49.99963252621717 Ω, exact | 57.30738904125468 Ω, all 8 outputs exact | 1.0239 / 2.0329 / 0.7814 mm, within 2e-16 | 0.5422602208519343 mm, exact | pass (see the write section) | not run: no four-layer reference board in this pass |
+| 2026-12-05 | Windows | – | verified (founder's report) | verified (founder's report) | verified (founder's report) | verified (founder's report) | – | – |
 
 ### Run 1 — macOS, KiCad 10.0.8, plugins 0.4.1 then 0.4.2, 2026-12-05
 
@@ -102,4 +103,4 @@ Installed from the custom repository with the interpreter on Detect Automaticall
 - Found and fixed in 0.4.2 (openspec `kicad-plugin-test-fixes`): the 2 A class also spent a call on Z₀ at its width; the 10 °C rise was fixed and not shown; the 10,000-call allowance pushed the header to a second row; the two-layer plane hint led to the wrong setup.
 - **On 0.4.2** (released the same evening): G1 and G3 run in the window by the founder; G2, G3b and the write and restore run through 0.4.2's own code over KiCad's IPC socket (`/tmp/kicad/api.sock`) against the board open in the founder's KiCad, with the key from the plugin's settings. All four golden cases match exactly; the write and restore pass (tables above). The window showed the header on one row, the Z₀ boxes following the classes, and the rise on the current card.
 - Found on 0.4.2: the header lost the tier after a run (fixed, unreleased); "Routed on" starts at the first trace layer, not the layer the class's tracks are on (Z_In2 ran on F.Cu until set to In2.Cu).
-- Not yet run: Windows.
+- Windows: the founder reported the install test verified on 2026-12-05; its values were not recorded here.
