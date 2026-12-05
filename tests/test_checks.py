@@ -338,3 +338,14 @@ def test_kept_findings_round_trip_without_items() -> None:
 
 def test_refusal_type_is_the_apis(tmp_path) -> None:
     assert Refusal  # the window shows refusals as the calculation step does
+
+
+def test_the_unconnected_no_net_is_never_read() -> None:
+    from rftools_kicad import board_geometry as G
+
+    board = TrackBoard({"Default": ["", "GND"]},
+                       tracks=[track("", "F.Cu", 0, 0, 20, 0),
+                               track("GND", "F.Cu", 0, 0.3, 20, 0.3)])
+    read = G.read_board(board, ["Default"], {"F.Cu": "F.Cu"})
+    assert "" not in read.net_class
+    assert [s.net for s in read.segments] == ["GND"]

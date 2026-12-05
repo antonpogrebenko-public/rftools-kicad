@@ -356,13 +356,14 @@ def read_board(board: Any, class_names: Iterable, copper_by_id: Mapping) -> Boar
     net_class: dict = {}
     for name in class_names:
         for net in board.get_nets(netclass_filter=name):
-            net_class.setdefault(net.name, name)
+            if net.name:  # KiCad lists the unconnected "no net" under Default
+                net_class.setdefault(net.name, name)
 
     segments = []
     for track in board.get_tracks():
         net = getattr(track.net, "name", None)
         layer = copper_by_id.get(kicad_layer_name(track.layer))
-        if net is None or layer is None:
+        if not net or layer is None:
             continue
         segments.append(Seg(net, layer, float(track.start.x), float(track.start.y),
                             float(track.end.x), float(track.end.y), float(track.width), track))
@@ -370,7 +371,7 @@ def read_board(board: Any, class_names: Iterable, copper_by_id: Mapping) -> Boar
     vias = []
     for via in board.get_vias():
         net = getattr(via.net, "name", None)
-        if net is None:
+        if not net:
             continue
         drill = via.padstack.drill
         start = copper_by_id.get(kicad_layer_name(drill.start_layer))
