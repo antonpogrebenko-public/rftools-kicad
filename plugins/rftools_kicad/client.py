@@ -312,6 +312,18 @@ class Client:
         data, usage = self._request("POST", "/calculate/solve", body)
         return _solve_result(data, usage)
 
+    def board_check(self, checks: Sequence[Mapping[str, Any]]) -> tuple:
+        """``(results, usage)``: a board check of *checks* (one metered call for all).
+
+        Each check is ``{id, kind, inputs, limit?}`` with an opaque id and numbers
+        only (openspec kicad-board-check)."""
+        data, usage = self._request("POST", "/calculate/board-check",
+                                    {"checks": [dict(c) for c in checks]})
+        results = data.get("results")
+        if not isinstance(results, list):
+            raise ServiceError("rftools.io answered the board check with no results.")
+        return results, usage
+
     def usage(self) -> Usage:
         """The account's allowance, used and remaining this month (never metered)."""
         data, _ = self._request("GET", "/usage", None)

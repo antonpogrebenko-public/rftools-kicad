@@ -195,7 +195,7 @@ class Services:
         project: Any = None,
     ) -> None:
         from rftools_kicad import __version__
-        from rftools_kicad.settings import KEY_URL, history_path
+        from rftools_kicad.settings import KEY_URL, checks_path, history_path
         from rftools_kicad.solve import DEFAULT_GRID_MM
 
         self.version = __version__
@@ -206,6 +206,7 @@ class Services:
         self.cache = cache
         self.key_url = KEY_URL
         self.history_path = history_path()
+        self.checks_path = checks_path()
         self.kicad = kicad
         self.board = board
         self.project = project

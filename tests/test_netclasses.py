@@ -112,6 +112,7 @@ def test_the_preview_lists_current_and_proposed_for_each_selected_class(project)
         ("Track width", "0.2 mm", "0.29 mm", True),
         ("Diff pair width", "0.13 mm", "unchanged", False),
         ("Diff pair gap", "0.25 mm", "unchanged", False),
+        ("Clearance", "0.2 mm", "unchanged", False),
     ]
     assert usb.rows()[2] == ("Diff pair gap", "0.154 mm", "0.12 mm", True)
     assert "HighSpeed: track width 0.2 mm → 0.29 mm" in preview.text()
@@ -123,9 +124,23 @@ def test_a_preview_names_a_class_the_project_no_longer_has(project):
     assert any("Gone is no longer in the project" in n for n in preview.notes)
 
 
-def test_only_the_three_fields_can_be_proposed(project):
+def test_only_the_four_fields_can_be_proposed(project):
     with pytest.raises(ValueError, match="only track_width"):
-        N.make_preview(project, {"HighSpeed": {"clearance": 100000}})
+        N.make_preview(project, {"HighSpeed": {"via_diameter": 100000}})
+
+
+def test_a_clearance_can_be_proposed_and_written(project, kicad, history):
+    """The board check's clearance fix (openspec kicad-board-check, D7)."""
+    preview = N.make_preview(project, {"HighSpeed": {N.CLEARANCE: 600000}})
+    assert [(c.field, c.current_nm, c.proposed_nm) for c in preview.changes] == [
+        (N.CLEARANCE, 200000, 600000)]
+    result = apply(project, preview, yes, history_file=history)
+    assert result.applied, result.message
+    assert N.field_values(kicad.classes["HighSpeed"])[N.CLEARANCE] == 600000
+    restored = N.restore(project, yes, version=FIXED_KICAD, board=FakeBoard(project._kicad),
+                         history_file=history, project_key=N.project_path(project))
+    assert restored.applied, restored.message
+    assert N.field_values(kicad.classes["HighSpeed"])[N.CLEARANCE] == 200000
 
 
 # ── Apply ────────────────────────────────────────────────────────────────────
@@ -154,12 +169,13 @@ def test_the_write_changes_only_the_target_fields_of_the_selected_class(project,
     # Every unselected class is byte-identical.
     for name in ("Default", "USB", "Power"):
         assert after[name] == before[name], name
-    # The written class differs only in the three fields...
+    # The written class differs only in the target fields...
     assert after["HighSpeed"] != before["HighSpeed"]
     assert without_target_fields(after["HighSpeed"]) == without_target_fields(before["HighSpeed"])
     # ...which hold the proposed values.
     assert N.field_values(kicad.classes["HighSpeed"]) == {
         N.TRACK_WIDTH: 290000, N.DIFF_PAIR_WIDTH: 120000, N.DIFF_PAIR_GAP: 180000,
+        N.CLEARANCE: 200000,  # not proposed, so unchanged
     }
 
 
@@ -693,13 +709,15 @@ def test_a_manual_preview_lists_every_field_in_board_setups_columns(project):
     assert lines[0] == ("Net-class values proposed by the rftools.io plugin, to enter in "
                         "KiCad's Board Setup › Net Classes:")
     assert lines[1] == "Net class\tColumn\tCurrent\tEnter"
-    assert lines[2:8] == [
+    assert lines[2:10] == [
         "HighSpeed\tTrack Width\t0.2 mm\t0.29 mm",
         "HighSpeed\tDP Width\t0.13 mm\tunchanged",
         "HighSpeed\tDP Gap\t0.25 mm\tunchanged",
+        "HighSpeed\tClearance\t0.2 mm\tunchanged",
         "Power\tTrack Width\t0.5 mm\tunchanged",
         "Power\tDP Width\tnot set\tunchanged",
         "Power\tDP Gap\tnot set\t0.2 mm",
+        "Power\tClearance\t0.25 mm\tunchanged",
     ]
 
 

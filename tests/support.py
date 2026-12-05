@@ -274,13 +274,14 @@ class FakeClient:
     what would be sent.
     """
 
-    def __init__(self, *, calculate=None, solve=None, usage=None):
+    def __init__(self, *, calculate=None, solve=None, usage=None, board_check=None):
         self.calls: list = []
         self.errors: list = []  # raised, in order, by the next metered calls
         self.usage_error = None
         self._calculate = calculate or self._default_calculate
         self._solve = solve or self._default_solve
         self._usage = dict(USAGE) if usage is None else usage
+        self._board_check = board_check or self._default_board_check
 
     @property
     def metered(self) -> list:
@@ -313,6 +314,21 @@ class FakeClient:
         if self.errors:
             raise self.errors.pop(0)
         return self._solve(slug, inputs, solve_for, target_output, target_value, grid, range)
+
+    def board_check(self, checks):
+        self.calls.append(("board_check", {"checks": [dict(c) for c in checks]}))
+        if self.errors:
+            raise self.errors.pop(0)
+        return self._board_check(checks), None
+
+    @staticmethod
+    def _default_board_check(checks):
+        """Every check passes, with a figure, a limit and no fix."""
+        return [{"id": c["id"], "kind": c["kind"], "verdict": "pass",
+                 "figure": {"value": 1.0, "unit": "", "label": ""},
+                 "limit": {"value": 2.0, "unit": "", "label": ""},
+                 "margin": 0.5, "fix": None, "reason": None, "notes": [], "results": []}
+                for c in checks]
 
     @staticmethod
     def _default_calculate(slug, inputs):
@@ -711,6 +727,7 @@ class FakeServices:
         self.cache = ResultCache(tmp_path / "cache" / "results.json")
         self.key_url = KEY_URL
         self.history_path = tmp_path / "config" / "rftools-kicad" / "history.json"
+        self.checks_path = tmp_path / "config" / "rftools-kicad" / "checks.json"
         self.client = client or FakeClient()
         self.project = project
         # A FakeProject's FakeKiCad is also the KiCad object and backs the board.

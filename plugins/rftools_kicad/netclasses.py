@@ -6,7 +6,7 @@ previewed, reversible and limited"):
 * :func:`make_preview` reads the project's net classes afresh and lists, for
   each selected class, every field that would change: current and proposed
   track width, differential-pair width and differential-pair gap. Only those
-  three fields are ever written.
+  four fields (track width, pair width, pair gap and clearance) are ever written.
 * **Only a KiCad later than 10.0.6 is written to** (:data:`FIRST_SAFE_WRITE_AFTER`,
   :func:`write_blocked`). KiCad 10.0.6 and earlier corrupt a class written
   through the API, and a KiCad whose version cannot be read is treated the
@@ -28,7 +28,7 @@ previewed, reversible and limited"):
   command, and the write is reported unavailable with the reason.
 * Because KiCad has answered success while ignoring or corrupting a class,
   every write is verified by reading the classes and the nets again
-  (:func:`verify`): the three fields must hold the proposed values, every
+  (:func:`verify`): the four fields must hold the proposed values, every
   other setting of every class must be unchanged, each written class must
   still list itself as its only constituent and hold as many nets as before.
   A class that is not intact is reported with "Do not save the board"; a
@@ -63,18 +63,22 @@ log = logging.getLogger(__name__)
 TRACK_WIDTH = "track_width"
 DIFF_PAIR_WIDTH = "diff_pair_track_width"
 DIFF_PAIR_GAP = "diff_pair_gap"
+#: Written by the board check's clearance fix (openspec kicad-board-check, D7).
+CLEARANCE = "clearance"
 #: The only fields a write changes, in the order they are listed.
-FIELDS = (TRACK_WIDTH, DIFF_PAIR_WIDTH, DIFF_PAIR_GAP)
+FIELDS = (TRACK_WIDTH, DIFF_PAIR_WIDTH, DIFF_PAIR_GAP, CLEARANCE)
 FIELD_LABELS = {
     TRACK_WIDTH: "Track width",
     DIFF_PAIR_WIDTH: "Diff pair width",
     DIFF_PAIR_GAP: "Diff pair gap",
+    CLEARANCE: "Clearance",
 }
 #: The three fields as Board Setup › Net Classes names its columns, for entering them by hand.
 BOARD_SETUP_COLUMNS = {
     TRACK_WIDTH: "Track Width",
     DIFF_PAIR_WIDTH: "DP Width",
     DIFF_PAIR_GAP: "DP Gap",
+    CLEARANCE: "Clearance",
 }
 
 METHOD_SET_NET_CLASSES = "Project.set_net_classes"
@@ -86,7 +90,7 @@ ACTION_RESTORE = "restore"
 STATUS_SENDING = "sending"
 STATUS_APPLIED = "applied"
 STATUS_NOT_APPLIED = "not applied"  # KiCad answered, and nothing changed
-STATUS_MISMATCH = "mismatch"  # only the three fields hold other values than sent
+STATUS_MISMATCH = "mismatch"  # only the four fields hold other values than sent
 STATUS_REFUSED = "refused"  # KiCad refused the command, and nothing changed
 #: A class read back is not intact (it lost its constituent or nets, another of
 #: its settings changed, a class appeared or went), or the classes could not be
@@ -155,7 +159,7 @@ def nm_text(nm: int | None) -> str:
 
 
 def field_values(netclass: Any) -> dict:
-    """``{field: nanometres or None}`` for the three fields of a class (proto or wrapper)."""
+    """``{field: nanometres or None}`` for the four fields of a class (proto or wrapper)."""
     proto = _proto(netclass)
     out = {}
     for name in FIELDS:
@@ -189,14 +193,14 @@ class FieldChange:
 
 @dataclass(frozen=True)
 class ClassPreview:
-    """Every one of the three fields of one class: current, and proposed where it changes."""
+    """Every one of the four fields of one class: current, and proposed where it changes."""
 
     netclass: str
     current: dict
     proposed: dict
 
     def rows(self, labels: Mapping[str, str] = FIELD_LABELS) -> list:
-        """``(field label, current text, proposed text, changes)`` for each of the three fields.
+        """``(field label, current text, proposed text, changes)`` for each of the four fields.
 
         Values are in mm, as Board Setup shows them; *labels* names the fields
         (:data:`BOARD_SETUP_COLUMNS` for Board Setup's own column names).
@@ -240,7 +244,7 @@ class Preview:
         return "\n".join(lines + list(self.notes))
 
     def manual_text(self) -> str:
-        """Every class's three fields, current and to enter, as tab-separated text to copy."""
+        """Every class's four fields, current and to enter, as tab-separated text to copy."""
         if self.action == ACTION_RESTORE:
             what = "Previous net-class values recorded by the rftools.io plugin"
         else:
@@ -269,7 +273,7 @@ def make_preview(
 
     Reads the classes from KiCad. A proposal for a class the project no longer
     has, or a value equal to the current one, is left out; a field outside the
-    three is refused.
+    four is refused.
     """
     for fields in proposals.values():
         stray = [f for f in fields if f not in FIELDS]
@@ -565,7 +569,7 @@ def verify(
     """``(status, problems)``: did the re-read classes become exactly what was sent?
 
     Every class not written must be unchanged. A written class must hold the
-    wanted values in the three fields, be unchanged in every other setting,
+    wanted values in the four fields, be unchanged in every other setting,
     and still list itself as its only constituent (KiCad 10.0.6 left it with
     none). Every class in *nets_before* must hold as many nets in *nets_after*.
     A written class's type is only logged when it is not
@@ -573,7 +577,7 @@ def verify(
 
     :data:`STATUS_APPLIED` when all of that holds (with *wanted* empty: when
     nothing changed); :data:`STATUS_NOT_APPLIED` when nothing changed at all;
-    :data:`STATUS_MISMATCH` when only the three fields hold other values;
+    :data:`STATUS_MISMATCH` when only the four fields hold other values;
     :data:`STATUS_DAMAGED` for anything else.
     """
     from kipy.proto.common.types import project_settings_pb2
@@ -582,7 +586,7 @@ def verify(
     old = {c.name: c for c in before}
     new = {c.name: c for c in after}
     damage = []  # a class not intact: the board must not be saved
-    values = []  # the three fields hold other values than sent
+    values = []  # the four fields hold other values than sent
     for name in sorted(set(old) - set(new)):
         damage.append(f"net class {name} disappeared")
     for name in sorted(set(new) - set(old)):
@@ -859,7 +863,7 @@ def _proposed(preview: Preview) -> dict:
 
 
 def _other_settings(proto: Any) -> Any:
-    """The class without the three fields, its type and its constituents, which
+    """The class without the four fields, its type and its constituents, which
     :func:`verify` checks one by one."""
     copy = type(proto)()
     copy.CopyFrom(proto)

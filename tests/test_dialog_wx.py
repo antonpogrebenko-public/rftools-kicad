@@ -107,16 +107,16 @@ def test_results_fill_the_table_and_enable_apply(dialog):
     assert dialog.apply_button.IsEnabled()
 
 
-def test_the_preview_lists_three_fields_per_class(dialog):
+def test_the_preview_lists_four_fields_per_class(dialog):
     dialog.state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="50")
     dialog.state.run()
     preview, reason = dialog.state.preview()
     assert reason is None
     with DLG.PreviewDialog(dialog, preview) as window:
         [table] = controls(window, wx.ListCtrl)
-        assert table.GetItemCount() == 3
-        assert [table.GetItemText(i, 3) for i in range(3)] == [
-            "0.284 mm", "unchanged", "unchanged",
+        assert table.GetItemCount() == 4
+        assert [table.GetItemText(i, 3) for i in range(4)] == [
+            "0.284 mm", "unchanged", "unchanged", "unchanged",
         ]
         buttons = [b.GetLabel() for b in controls(window, wx.Button)]
         assert "Write to net classes" in buttons

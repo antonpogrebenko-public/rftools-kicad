@@ -40,6 +40,7 @@ APP_DIR = "rftools-kicad"
 SETTINGS_FILE = "settings.json"
 HISTORY_FILE = "history.json"
 RESULTS_FILE = "results.json"
+CHECKS_FILE = "checks.json"
 
 ENV_VAR = "RFTOOLS_API_KEY"
 #: api-metering Decision 3: the dashboard creates a key labelled for this client.
@@ -103,6 +104,12 @@ def settings_path() -> Path:
 def history_path() -> Path:
     """The net-class write history (design Decision 5), beside the settings."""
     return config_dir() / HISTORY_FILE
+
+
+def checks_path() -> Path:
+    """The board check's answers and last results per project (openspec
+    kicad-board-check, D6), beside the settings."""
+    return config_dir() / CHECKS_FILE
 
 
 def results_path() -> Path:

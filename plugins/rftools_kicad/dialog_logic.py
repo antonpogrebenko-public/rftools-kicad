@@ -43,6 +43,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from rftools_kicad import board_geometry as G
+from rftools_kicad import checks as C
 from rftools_kicad import netclasses as N
 from rftools_kicad.api import Api, Figure, Refusal, normalise_usage, read_figure
 from rftools_kicad.budget import (
@@ -163,6 +165,10 @@ class ClassForm:
     #: Further layers to compute the class's figures on.
     extra_layers: tuple = ()
     via: bool = False
+    #: The board check's answers (openspec kicad-board-check): the supply voltage of
+    #: a power class (V) and the rise time of a fast one (ns; empty is 1 ns).
+    voltage: str = ""
+    rise_ns: str = ""
 
 
 @dataclass(frozen=True)
@@ -258,6 +264,19 @@ class DialogState:
         self.stale_reason = ""
         self._api: Api | None = None
         self._kicad_version: Any = _UNREAD
+        # (f) The board check: the answers kept per project, and the last check.
+        self.check_store = C.Store(getattr(services, "checks_path", None))
+        self.check_findings: tuple = ()
+        self.check_date = ""
+        self.check_stale = False
+        self.check_refusal: Refusal | None = None
+        self.check_message = ""
+        self.check_plan_cache: C.Plan | None = None
+        for netclass, answers in self.check_store.answers(self._project_key()).items():
+            if netclass in self.forms:
+                kept = {k: str(v) for k, v in answers.items() if k in ("voltage", "rise_ns")}
+                self.forms[netclass] = replace(self.forms[netclass], **kept)
+        self._load_last_check()
 
     # ── (a) The layer model ──────────────────────────────────────────────────
 
@@ -950,6 +969,181 @@ class DialogState:
         if self.results:  # the cards' "Class now" and Z0 are the old values'
             self.results_stale = True
             self.stale_reason = STALE_CLASSES
+        if self.check_findings:  # the board check judged the old values
+            self.check_stale = True
+
+    # ── (f) The board check ──────────────────────────────────────────────────
+
+    def _project_key(self) -> str:
+        project = getattr(self.services, "project", None)
+        if project is None:
+            return ""
+        try:
+            return N.project_path(project)
+        except Exception:  # noqa: BLE001 — the tests' fakes, a closed project
+            return ""
+
+    def _board(self) -> G.Board | None:
+        """The board's tracks, vias and zones, or None when they cannot be read."""
+        board = getattr(self.services, "board", None)
+        if board is None:
+            return None
+        by_id = {c.kicad_id or c.name: c.name for c in self.model.copper}
+        try:
+            return G.read_board(board, [nc.name for nc in self.netclasses], by_id)
+        except Exception as exc:  # best effort: the checks that need tracks are left out
+            log.info("Could not read the board's tracks (%s).", type(exc).__name__)
+            return None
+
+    def check_plan(self) -> C.Plan:
+        """The checks the board supports now. Reads the board; makes no request."""
+        self.check_plan_cache = C.build(
+            self.model, self.netclasses, self.forms, self._board(), self.mapping_options(),
+        )
+        return self.check_plan_cache
+
+    def _load_last_check(self) -> None:
+        last = self.check_store.last(self._project_key())
+        if not last:
+            return
+        self.check_date = str(last.get("date") or "")
+        plan = self.check_plan()
+        if plan.digest == last.get("digest"):
+            self.check_findings = tuple(C.read(last.get("results") or (), plan))
+            self.check_stale = False
+        else:
+            self.check_findings = tuple(C.kept_findings(last))
+            self.check_stale = True
+
+    def set_answer(self, name: str, **values: str) -> ClassForm:
+        """A voltage or rise time for the board check, kept for this project."""
+        form = replace(self.forms[name], **values)
+        self.forms[name] = form
+        for field_name, value in values.items():
+            self.check_store.save_answer(self._project_key(), name, field_name, str(value))
+        return form
+
+    def check_questions(self) -> list:
+        """``(class, field, what is asked)`` for each answer a check is missing."""
+        plan = self.check_plan_cache or self.check_plan()
+        asked = []
+        for missing in plan.missing:
+            if "voltage" in missing.need and (missing.netclass, "voltage") not in [
+                (a[0], a[1]) for a in asked
+            ]:
+                asked.append((missing.netclass, "voltage",
+                              f"{missing.netclass}: supply voltage (V)"))
+        return asked
+
+    def check_cost_line(self) -> str:
+        """What a check costs and what is left (spec: "at a stated cost")."""
+        text = "A board check uses 1 API call"
+        usage = self.usage or {}
+        if usage.get("remaining") is not None:
+            left = usage["remaining"]
+            text += f"; {left:,} left"
+            if usage.get("resetAt"):
+                from rftools_kicad.api import reset_date
+
+                text += f" (resets {reset_date(usage['resetAt'])})"
+        return text + "."
+
+    def run_board_check(self) -> str:
+        """Send one board check; returns what to tell the user. Keeps the last findings
+        on a refusal (spec: "A refused check SHALL be explained")."""
+        self.check_message = ""
+        if not self.has_key:
+            self.check_message = f"Set an API key first. Get a free key at {self.services.key_url}"
+            return self.check_message
+        plan = self.check_plan()
+        if not plan.checks:
+            needs = sorted({f"{m.netclass}: {m.need}" for m in plan.missing})
+            self.check_message = (
+                "Nothing to check yet. Enter a target, a current or a voltage for a net "
+                "class" + (f" ({'; '.join(needs)})" if needs else "") + "."
+            )
+            return self.check_message
+        api, error = self.api()
+        if api is None:
+            self.check_message = error or ""
+            return self.check_message
+        api.reset()
+        results, refusal = api.board_check(list(plan.checks))
+        if api.last_usage is not None:
+            fresh = {k: v for k, v in api.last_usage.items() if v is not None}
+            self.usage = {**(self.usage or {}), **fresh}
+        if refusal is not None:
+            if refusal.status == 404:
+                refusal = replace(refusal, message=(
+                    "The board check is not available on rftools.io yet. Nothing was spent."))
+            self.check_refusal = refusal
+            self.check_message = refusal.message
+            return self.check_message
+        self.check_refusal = None
+        findings = C.read(results, plan)
+        last = self.check_store.save_last(self._project_key(), plan, list(results), findings)
+        self.check_findings = tuple(findings)
+        self.check_date = last["date"]
+        self.check_stale = False
+        failed = sum(1 for f in findings if f.verdict == C.FAIL)
+        self.check_message = (
+            f"Checked {len(findings)} item{'' if len(findings) == 1 else 's'}: "
+            f"{failed} to fix." if failed else
+            f"Checked {len(findings)} item{'' if len(findings) == 1 else 's'}: nothing to fix."
+        )
+        if plan.left_out:
+            self.check_message += (f" {plan.left_out} more checks were left out: a check "
+                                   f"carries at most {C.LIMIT}.")
+        return self.check_message
+
+    def finding(self, finding_id: str) -> C.Finding | None:
+        for f in self.check_findings:
+            if f.id == finding_id:
+                return f
+        return None
+
+    def show_on_board(self, finding_id: str) -> str:
+        """Select the finding's tracks or vias in KiCad; returns what to tell the user."""
+        finding = self.finding(finding_id)
+        board = getattr(self.services, "board", None)
+        if finding is None or not finding.items or board is None or self.check_stale:
+            return "Nothing to show: check the board again first."
+        try:
+            board.clear_selection()
+            board.add_to_selection(list(finding.items))
+        except Exception as exc:  # an older KiCad, a closed board
+            return f"KiCad could not select the items ({type(exc).__name__})."
+        count = len(finding.items)
+        return f"Selected {count} item{'' if count == 1 else 's'} in the PCB editor."
+
+    def check_preview(self, finding_id: str) -> tuple:
+        """``(netclasses.Preview, None)`` for a finding's Write to class, or ``(None, why)``.
+        The same preview, write, check and restore path as the calculation step's (D7)."""
+        finding = self.finding(finding_id)
+        if finding is None or finding.write_field is None or finding.write_mm is None:
+            return None, "This finding has no value to write."
+        if self.check_stale:
+            return None, "The board changed since this check: check it again first."
+        mode, reason = self.write_mode()
+        if mode is None:
+            return None, reason
+        grid, _ = self.grid()
+        grid_nm = N.mm_to_nm(grid or DEFAULT_GRID_MM)
+        value_nm = math.ceil(finding.write_mm * NM_PER_MM / grid_nm - 1e-9) * grid_nm
+        notes = [f"{finding.netclass}: from the board check ({finding.title})."]
+        if finding.write_field == N.TRACK_WIDTH:
+            notes.append("Existing tracks keep their width until they are re-routed or edited "
+                         "(Edit Track & Via Properties can apply the class width).")
+        try:
+            preview = N.make_preview(self.services.project,
+                                     {finding.netclass: {finding.write_field: value_nm}}, notes)
+        except Exception as exc:
+            return None, f"Could not read the net classes from KiCad ({type(exc).__name__}: {exc})."
+        if preview.empty:
+            return None, f"{finding.netclass} already has that value."
+        if mode == MANUAL:
+            preview = replace(preview, manual=reason)
+        return preview, None
 
     # ── Options kept between runs ────────────────────────────────────────────
 

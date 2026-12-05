@@ -474,9 +474,9 @@ def test_apply_previews_writes_and_restores_the_selected_classes(tmp_path):
         "HighSpeed: track width 0.2 mm → 0.284 mm",
         "USB: diff pair gap 0.154 mm → 0.284 mm",
     ]
-    # The preview lists all three fields of each class.
+    # The preview lists all four fields of each class.
     assert [row[0] for row in preview.classes[0].rows()] == [
-        "Track width", "Diff pair width", "Diff pair gap",
+        "Track width", "Diff pair width", "Diff pair gap", "Clearance",
     ]
 
     assert state.apply(preview, lambda p: False).cancelled
@@ -686,6 +686,7 @@ def test_on_kicad_10_0_6_the_values_are_listed_for_board_setup_and_not_written(t
         ("Track Width", "0.2 mm", "0.284 mm", True),
         ("DP Width", "0.13 mm", "unchanged", False),
         ("DP Gap", "0.25 mm", "unchanged", False),
+        ("Clearance", "0.2 mm", "unchanged", False),
     ]
     assert "HighSpeed\tTrack Width\t0.2 mm\t0.284 mm" in preview.manual_text()
 

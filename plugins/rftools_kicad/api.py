@@ -166,6 +166,31 @@ class Api:
         self.last_usage = usage
         return usage, None
 
+    # ── The board check ──────────────────────────────────────────────────────
+
+    def board_check(self, checks: list) -> tuple[list | None, Refusal | None]:
+        """``(results, None)`` or ``(None, refusal)`` for one board check: one metered
+        call, never answered from the cache (the board is read fresh each time)."""
+        if self.stopped is not None:
+            return None, self.stopped
+        attempts = 0
+        while True:
+            try:
+                self.requests += 1
+                results, usage = self._client.board_check(checks)
+            except Exception as exc:
+                if _kind_of(exc) == RATE_LIMITED and attempts == 0:
+                    wait = getattr(exc, "retry_after", None)
+                    wait = DEFAULT_RATE_LIMIT_WAIT if wait is None else float(wait)
+                    if wait <= self._max_wait:
+                        attempts += 1
+                        self._sleep(wait)
+                        continue
+                return None, self._refusal(exc, what="board check")
+            if usage is not None:
+                self.last_usage = normalise_usage(usage)
+            return results, None
+
     # ── Computations ─────────────────────────────────────────────────────────
 
     def cached(self, computation: Computation) -> dict | None:
@@ -239,9 +264,10 @@ class Api:
             self.last_usage = normalise_usage(usage)
         return response
 
-    def _refusal(self, exc: BaseException, computation: Computation | None = None) -> Refusal:
+    def _refusal(self, exc: BaseException, computation: Computation | None = None,
+                 what: str = "usage") -> Refusal:
         refusal = classify(exc, key_id=self.key_id, computation=computation)
-        what = f"{computation.kind} {computation.slug}" if computation else "usage"
+        what = f"{computation.kind} {computation.slug}" if computation else what
         log.warning(
             "rftools.io: %s for key %s was not answered: %s (%s)",
             what, self.key_id, refusal.kind, type(exc).__name__,
