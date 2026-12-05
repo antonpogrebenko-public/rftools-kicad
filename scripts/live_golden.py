@@ -22,7 +22,12 @@ certifi) — the path a user's run takes, with no result cache:
         (trace-thermal-model), with the board's thickness, the plane's distance
         and its copper weight as the plugin's mapping sends them
 
-That is **at most four metered calls per run**; reading the allowance first
+    BC  one board check (``POST /v1/calculate/board-check``, openspec
+        kicad-board-check) holding all four cases, as ``impedance`` checks at
+        the golden width and ``current`` checks at the board-specific width:
+        its figures must be the same golden values
+
+That is **at most five metered calls per run**; reading the allowance first
 (``GET /v1/usage``) is never metered. Every output is compared with the
 golden value to a relative 1e-6, the parity check's tolerance. The exit code
 is 1 on any difference, refusal or shortfall.
@@ -50,7 +55,9 @@ from rftools_kicad.stackup import layer_model  # noqa: E402
 GOLDEN = ROOT / "golden" / "kicad-golden.json"
 ENV_VAR = "RFTOOLS_API_KEY"
 #: G1 one solve; G2, G3 and G3b one forward call each.
-MAX_CALLS = 4
+#: The four golden cases, one call each, and one board check of all four (openspec
+#: kicad-board-check 6.2).
+MAX_CALLS = 5
 REL_TOL = 1e-6
 
 
@@ -96,7 +103,7 @@ def run(client, golden: dict, *, key_id: str = "(key)") -> tuple:
     results = []
     usage, refusal = api.usage()
     cases = golden["cases"]
-    needed = min(MAX_CALLS, len(cases))
+    needed = min(MAX_CALLS, len(cases) + 1)
     if refusal is not None:
         result = CaseResult("usage", "", "usage")
         result.fail(f"the allowance could not be read: {refusal.message}")
@@ -144,11 +151,59 @@ def run(client, golden: dict, *, key_id: str = "(key)") -> tuple:
             result.fail(f"the forward inputs {sent} are not the golden {case['forwardInputs']}")
         compare(result, values, case["outputs"])
         results.append(result)
+    results.append(board_check_case(api, cases))
     if api.requests > MAX_CALLS:
         extra = CaseResult("calls", "", "count")
         extra.fail(f"{api.requests} metered calls were made; the check may spend {MAX_CALLS}")
         results.append(extra)
     return results, api.requests
+
+
+def board_checks(cases: list) -> list:
+    """One board check holding every golden case: the impedance cases as ``impedance``
+    checks at the golden width, the current cases as ``current`` checks at the
+    board-specific width. Its figures must be the golden outputs."""
+    checks = []
+    for case in cases:
+        inputs = dict(case["forwardInputs"])
+        if case["calculator"] == "trace-width-current":
+            checks.append({"id": case["id"], "kind": "current",
+                           "inputs": {**inputs, "presentWidth": case["outputs"]["widthBoardMm"]}})
+        else:
+            target = (case["solve"]["target"]["value"] if "solve" in case
+                      else case["outputs"]["impedance"])
+            checks.append({"id": case["id"], "kind": "impedance", "inputs": {
+                "slug": case["calculator"], "inputs": inputs, "solveFor": "traceWidth",
+                "target": target}})
+    return checks
+
+
+def board_check_case(api: Api, cases: list) -> CaseResult:
+    """``POST /v1/calculate/board-check`` on the golden cases: one call."""
+    result = CaseResult("BC", "board-check", "board-check")
+    answers, refusal = api.board_check(board_checks(cases))
+    if refusal is not None:
+        result.fail(f"refused: {refusal.message}")
+        return result
+    by_id = {a.get("id"): a for a in answers or ()}
+    for case in cases:
+        answer = by_id.get(case["id"]) or {}
+        if case["calculator"] == "trace-width-current":
+            key, got = "widthBoardMm", (answer.get("limit") or {}).get("value")
+            want = case["outputs"]["widthBoardMm"]
+        else:
+            key, got = "impedance", (answer.get("figure") or {}).get("value")
+            want = case["outputs"]["impedance"]
+        label = f"{case['id']} {key}"
+        if got is None:
+            result.lines.append((label, None, want, "MISSING"))
+            result.fail(f"{case['id']} has no figure ({answer.get('reason') or 'no answer'})")
+            continue
+        same = math.isclose(got, want, rel_tol=REL_TOL, abs_tol=0.0)
+        result.lines.append((label, got, want, "ok" if same else "DIFFERS"))
+        if not same:
+            result.fail(f"{label} is {got!r}, golden {want!r}")
+    return result
 
 
 def compare(result: CaseResult, values: dict, golden: dict) -> None:

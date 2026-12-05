@@ -12,6 +12,11 @@ Projects:
           F.Cu: G1 and the write test) and Power2A (0.5 mm, net PWR on F.Cu: G3).
   g2      G2's six-layer board. Class Z_In2 (0.15 mm, net SIG on In2.Cu).
   g3b     G3b's four-layer board. Class Power2A (0.5 mm, net PWR on F.Cu).
+  check   G2's six-layer board with problems the board check finds (openspec
+          kicad-board-check 6.1): Power2A (0.5 mm, net PWR, 50 mm on F.Cu: too
+          narrow for 2 A), Z50's RF1 and Clock's CLK side by side on F.Cu at
+          0.15 mm edge spacing for 38 mm, and Fast's HS leaving a through via on
+          In2.Cu (a stub down to B.Cu).
 
 The board format is KiCad 9's (20241229); KiCad 10 opens and upgrades it. The
 plane layers are written as KiCad "power" layers, though KiCad's API reports no
@@ -99,8 +104,10 @@ def stackup(layers: list[dict]) -> str:
     return "\n".join(out)
 
 
-def board(case_id: str, tracks: list[tuple[str, str, float]]) -> str:
-    """*tracks*: (net, copper layer, width mm), drawn as parallel 40 mm segments."""
+def board(case_id: str, tracks: list[tuple], vias: tuple = ()) -> str:
+    """*tracks*: (net, copper layer, width mm), drawn as parallel 40 mm segments, or
+    (net, layer, width, (x1, y1, x2, y2)) at those coordinates. *vias*: (net, x, y),
+    through vias of 0.6 mm pad and 0.3 mm drill."""
     st = CASES[case_id]["stackup"]
     coppers = [layer["name"] for layer in st["layers"] if layer["type"] == "copper"]
     roles = {
@@ -112,7 +119,7 @@ def board(case_id: str, tracks: list[tuple[str, str, float]]) -> str:
     layer_lines = "\n".join(
         f'\t\t({ids[n]} "{n}" {"power" if roles[n] == "power" else "signal"})' for n in coppers
     )
-    nets = sorted({t[0] for t in tracks})
+    nets = sorted({t[0] for t in tracks} | {v[0] for v in vias})
     net_no = {n: i + 1 for i, n in enumerate(nets)}
     lines = [
         "(kicad_pcb",
@@ -151,11 +158,17 @@ def board(case_id: str, tracks: list[tuple[str, str, float]]) -> str:
             "(stroke (width 0.05) (type default)) "
             f'(layer "Edge.Cuts") (uuid "{uuid.uuid4()}"))'
         )
-    for i, (net, layer, width) in enumerate(tracks):
+    for i, (net, layer, width, *at) in enumerate(tracks):
         y = y0 + 8 + 8 * i
+        sx, sy, ex, ey = at[0] if at else (x0 + 10, y, x1 - 10, y)
         lines.append(
-            f"\t(segment (start {x0 + 10} {y}) (end {x1 - 10} {y}) "
+            f"\t(segment (start {sx} {sy}) (end {ex} {ey}) "
             f'(width {width}) (layer "{layer}") '
+            f'(net {net_no[net]}) (uuid "{uuid.uuid4()}"))'
+        )
+    for net, x, y in vias:
+        lines.append(
+            f'\t(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
             f'(net {net_no[net]}) (uuid "{uuid.uuid4()}"))'
         )
     lines.append(")")
@@ -212,16 +225,29 @@ PROJECTS = {
     ),
     "g2": ("G2", [("SIG", "In2.Cu", 0.15)], [("Z_In2", 0.15, ["SIG"])]),
     "g3b": ("G3b", [("PWR", "F.Cu", 0.5)], [("Power2A", 0.5, ["PWR"])]),
+    "check": (
+        "G2",
+        [
+            ("PWR", "F.Cu", 0.5, (105, 135, 155, 135)),
+            ("RF1", "F.Cu", 0.2, (110, 110, 148, 110)),
+            ("CLK", "F.Cu", 0.2, (110, 110.35, 148, 110.35)),
+            ("HS", "F.Cu", 0.2, (110, 120, 130, 120)),
+            ("HS", "In2.Cu", 0.2, (130, 120, 150, 120)),
+        ],
+        [("Z50", 0.2, ["RF1"]), ("Clock", 0.2, ["CLK"]), ("Power2A", 0.5, ["PWR"]),
+         ("Fast", 0.2, ["HS"])],
+        [("HS", 130, 120)],
+    ),
 }
 
 
 def main() -> int:
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "golden" / "boards"
-    for name, (case_id, tracks, classes) in PROJECTS.items():
+    for name, (case_id, tracks, classes, *vias) in PROJECTS.items():
         d = out / f"rftools-golden-{name}"
         d.mkdir(parents=True, exist_ok=True)
         stem = f"rftools-golden-{name}"
-        (d / f"{stem}.kicad_pcb").write_text(board(case_id, tracks))
+        (d / f"{stem}.kicad_pcb").write_text(board(case_id, tracks, *vias))
         (d / f"{stem}.kicad_pro").write_text(json.dumps(project(stem, classes), indent=2) + "\n")
         print(d)
     return 0

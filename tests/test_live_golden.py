@@ -65,17 +65,39 @@ def production(g1_value=None, scale=None):
                                     dict(case["outputs"])),
         }
 
-    return FakeClient(calculate=calculate, solve=solve)
+    def board_check(checks):
+        """Production's board check: the same calculators, so the golden figures."""
+        out = []
+        for check in checks:
+            case = golden_case(check["id"])
+            values = dict(case["outputs"])
+            if scale and case["id"] == scale[0]:
+                values[scale[1]] *= scale[2]
+            if check["kind"] == "current":
+                answer = {"figure": {"value": check["inputs"]["presentWidth"]},
+                          "limit": {"value": values["widthBoardMm"]}}
+            else:
+                answer = {"figure": {"value": values["impedance"]},
+                          "limit": {"value": check["inputs"]["target"]}}
+            out.append({"id": check["id"], "kind": check["kind"], "verdict": "pass", **answer})
+        return out
+
+    return FakeClient(calculate=calculate, solve=solve, board_check=board_check)
 
 
-def test_the_golden_cases_pass_with_exactly_four_metered_calls():
+def test_the_golden_cases_pass_with_exactly_five_metered_calls():
     client = production()
     results, requests = L.run(client, golden())
-    assert [r.id for r in results] == ["G1", "G2", "G3", "G3b"]
+    assert [r.id for r in results] == ["G1", "G2", "G3", "G3b", "BC"]
     assert all(r.ok for r in results), [r.problems for r in results]
-    assert requests == 4 == L.MAX_CALLS
+    assert requests == 5 == L.MAX_CALLS
     kinds = [c[0] for c in client.calls]
-    assert kinds == ["usage", "solve", "calculate", "calculate", "calculate"]
+    assert kinds == ["usage", "solve", "calculate", "calculate", "calculate", "board_check"]
+    # The board check carries the four cases, at the golden widths, with no names.
+    checks = client.calls[5][1]["checks"]
+    assert [(c["id"], c["kind"]) for c in checks] == [
+        ("G1", "impedance"), ("G2", "impedance"), ("G3", "current"), ("G3b", "current")]
+    assert checks[0]["inputs"]["inputs"]["traceWidth"] == golden_case("G1")["solve"]["value"]
     # What was sent is what the golden file says the plugin sends.
     g1 = golden_case("G1")
     solve_body = client.calls[1][1]
@@ -114,8 +136,9 @@ def test_a_value_beyond_one_part_in_a_million_fails_and_is_named():
 
 def test_a_board_specific_width_that_differs_fails_g3b_alone():
     results, _ = L.run(production(scale=("G3b", "widthBoardMm", 1 + 2e-6)), golden())
-    assert [r.ok for r in results] == [True, True, True, False]
+    assert [r.ok for r in results] == [True, True, True, False, False]
     assert results[3].problems[0].startswith("widthBoardMm is ")
+    assert results[4].problems[0].startswith("G3b widthBoardMm is ")
 
 
 def test_a_value_within_tolerance_passes():
@@ -125,10 +148,10 @@ def test_a_value_within_tolerance_passes():
 
 def test_too_little_allowance_runs_nothing():
     client = production()
-    client._usage = dict(USAGE, remaining=3)  # one short of G1–G3b's four
+    client._usage = dict(USAGE, remaining=4)  # one short of G1–G3b's four and the check
     results, requests = L.run(client, golden())
     assert requests == 0 and client.metered == []
-    assert not results[0].ok and "has 3 calls left" in results[0].problems[0]
+    assert not results[0].ok and "has 4 calls left" in results[0].problems[0]
 
 
 def test_a_refusal_fails_the_case_with_its_message():
@@ -153,7 +176,7 @@ def test_main_reports_to_the_step_summary_and_the_exit_code(tmp_path, capsys):
     environ = {"RFTOOLS_API_KEY": KEY, "GITHUB_STEP_SUMMARY": str(summary)}
     assert L.main([], environ=environ, client_factory=lambda key: production()) == 0
     text = summary.read_text()
-    assert "## Live golden cases" in text and "Passed: 4 metered calls (at most 4)" in text
+    assert "## Live golden cases" in text and "Passed: 5 metered calls (at most 5)" in text
     assert KEY not in capsys.readouterr().out
     bad = lambda key: production(g1_value=2.7)  # noqa: E731
     assert L.main([], environ=environ, client_factory=bad) == 1
@@ -165,6 +188,8 @@ def test_through_the_plugins_client_over_http(service):
         if request.path.endswith("/usage"):
             return 200, dict(USAGE), {}
         body = request.json
+        if request.path.endswith("/board-check"):
+            return 200, {"results": production()._board_check(body["checks"])}, {}
         case = case_for(body["slug"], body["inputs"])
         forward = {"slug": body["slug"], "values": case["outputs"], "warnings": [],
                    "errors": [], "provenance": {"version": "api@0123456789ab",
@@ -183,8 +208,9 @@ def test_through_the_plugins_client_over_http(service):
     assert all(r.ok for r in results), [r.problems for r in results]
     paths = [r.path for r in service.requests]
     assert paths == ["/api/py/v1/usage", "/api/py/v1/calculate/solve",
-                     "/api/py/v1/calculate", "/api/py/v1/calculate", "/api/py/v1/calculate"]
-    assert requests == 4
+                     "/api/py/v1/calculate", "/api/py/v1/calculate", "/api/py/v1/calculate",
+                     "/api/py/v1/calculate/board-check"]
+    assert requests == 5
 
 
 def test_main_makes_the_plugins_client(monkeypatch, capsys):
