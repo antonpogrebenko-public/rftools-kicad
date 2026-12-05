@@ -26,9 +26,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from rftools_kicad import __version__
+from rftools_kicad.budget import count
 from rftools_kicad.dialog_logic import (
     MANUAL,
     OK,
+    STALE_LAYERS,
     DialogState,
 )
 from rftools_kicad.settings import redact
@@ -37,6 +39,7 @@ UI_DIR = Path(__file__).resolve().parent / "ui"
 TITLE = "rftools.io board calculations"
 PRIVACY_URL = "https://rftools.io/privacy/"
 
+METER_CELLS = 5
 STEPS = ("layers", "classes", "results")
 STEP_LABELS = {"layers": "Layer model", "classes": "Net classes", "results": "Results"}
 REGIONS = ("header", "main", "footer", "panel")
@@ -196,15 +199,19 @@ def _allowance(state: DialogState, controls: bool) -> str:
         rows = (f'<div class="row"><span class="eyebrow">{e(usage.get("tier") or "Key")}</span>'
                 "</div><div class=\"row\">Check the allowance</div>")
     else:
-        cells = min(int(allowance), 10)
+        # Five cells at most, so a 10,000-call key draws the same width as the
+        # free tier's five calls and the header keeps one row.
+        cells = min(int(allowance), METER_CELLS)
         filled = round(cells * max(0, int(remaining)) / int(allowance))
         meter = "".join('<i class="f"></i>' if i < filled else "<i></i>" for i in range(cells))
         reset = str(usage.get("resetAt") or "")[:10]
+        key_id = state.services.settings.key_id
         rows = (
             f'<div class="row"><span class="eyebrow">{e(usage.get("tier") or "")}</span>'
-            f'<div class="meter">{meter}</div></div>'
-            f'<div class="row"><strong>{e(remaining)} of {e(allowance)}</strong> calls left'
-            + (f" · resets {e(reset)}" if reset else "") + "</div>"
+            + (f'<span class="keyid">{e(key_id)}…</span>' if key_id else "")
+            + f'<div class="meter">{meter}</div></div>'
+            f'<div class="row"><strong>{e(count(remaining))} of {e(count(allowance))}</strong>'
+            " left" + (f" · resets {e(reset)}" if reset else "") + "</div>"
         )
     if controls:
         return f'<button type="button" class="allow" data-action="key">{rows}</button>'
@@ -321,6 +328,12 @@ def _um(nm: Any) -> str:
 _FORM_FIELDS = (
     ("impedance_target", "Ω"), ("diff_target", "Ω"), ("cpw_gap", "mm"), ("current", "A"),
 )
+#: What a screen reader announces for each field: the unit alone made the two Ω
+#: fields indistinguishable (review 2026-12-05).
+_FIELD_NAMES = {
+    "impedance_target": "Z₀ target, Ω", "diff_target": "Zdiff target, Ω",
+    "cpw_gap": "Coplanar gap, mm", "current": "Current, A",
+}
 
 
 def _classes(session: Session, controls: bool) -> str:
@@ -336,6 +349,9 @@ def _classes(session: Session, controls: bool) -> str:
     grid = (
         '<label class="check">Manufacturing grid <input type="text" class="num" '
         f'data-action="grid" value="{e(state.grid_text)}"> mm</label>'
+        '<label class="check" title="How much a current may heat its trace: the widths for a '
+        'current are computed for this rise.">Temperature rise <input type="text" class="num" '
+        f'data-action="rise" value="{e(state.temp_rise_text)}"> °C</label>'
     )
     head_cells = ("Net class", "Routed on", "Also on", "Z₀", "Z₀ target Ω", "Zdiff target Ω",
                   "CPW gap mm", "Current A", "Via", "Class values (mm)")
@@ -366,9 +382,10 @@ def _classes(session: Session, controls: bool) -> str:
             f'{" checked" if form.single_ended else ""} title="Impedance at the class\'s '
             'current track width">',
         ]
-        for field, unit in _FORM_FIELDS:
+        for field, _unit in _FORM_FIELDS:
+            label = f"{name}: {_FIELD_NAMES[field]}"
             cells.append(f'<input type="text" class="num" {base} data-field="{field}" '
-                         f'value="{e(getattr(form, field))}" aria-label="{e(unit)}">')
+                         f'value="{e(getattr(form, field))}" aria-label="{e(label)}">')
         cells.append(f'<input type="checkbox" {base} data-field="via"'
                      f'{" checked" if form.via else ""} title="Via impedance, capacitance, '
                      'inductance and current capacity">')
@@ -410,17 +427,19 @@ def _results(session: Session, controls: bool) -> str:
         else '<div class="head"><h2>Results</h2></div>'
     )
     stale = (
-        '<div class="callout warn">The layer model changed after this run: run again before '
-        "applying widths.</div>" if state.results_stale else ""
+        f'<div class="callout warn">{e(state.stale_reason or STALE_LAYERS)}</div>'
+        if state.results_stale else ""
     )
     if not state.results:
         body = '<p class="note">Nothing was computed.</p>'
     else:
         body = '<div class="cards">' + "".join(_card(row) for row in state.results) + "</div>"
+    # Above the cards: after a 402 mid-run the reason and the way to more calls
+    # were below a wall of empty cards (review 2026-12-05).
     refusals = "".join(f'<div class="callout warn">{e(r)}</div>' for r in state.refusals)
     if refusals:
         refusals = '<div class="head"><h2>Refusals</h2></div>' + refusals
-    return head + stale + body + refusals
+    return head + stale + refusals + body
 
 
 def split_value(text: str) -> tuple:
@@ -431,17 +450,24 @@ def split_value(text: str) -> tuple:
     return text, ""
 
 
-def _range_badge(value: str) -> str:
-    return "in range" if value == "inside" else value
+def _badges(row: Any) -> str:
+    """The card's verdict, then "cached": a cached result outside its range kept only a
+    "cached" badge, and an outside one was shown in the green "in range" style with the
+    whole range text in it (review 2026-12-05). The full range stays in the meta line."""
+    if row.status != OK:
+        verdict = f'<span class="badge warn">{e(row.status)}</span>'
+    elif row.range == "inside":
+        verdict = '<span class="badge pass">in range</span>'
+    elif row.range:
+        verdict = '<span class="badge warn">out of range</span>'
+    else:
+        verdict = ""
+    return verdict + ('<span class="badge muted">cached</span>' if row.cached else "")
 
 
 def _card(row: Any) -> str:
     ok = row.status == OK
-    badge = (
-        '<span class="badge muted">cached</span>' if row.cached
-        else (f'<span class="badge pass">{e(_range_badge(row.range))}</span>' if ok and row.range
-              else (f'<span class="badge warn">{e(row.status)}</span>' if not ok else ""))
-    )
+    badge = _badges(row)
     value, method = split_value(row.suggested or row.achieved or "–")
     reads = []
     if row.suggested and row.achieved:
@@ -521,6 +547,10 @@ def _panel(session: Session) -> str:
             '<input type="password" id="key-field" autocomplete="off" '
             'placeholder="Paste your key · rfc_…" aria-label="API key">'
             '<button type="button" class="btn" data-action="save_key">Save key</button>'
+            + ('<button type="button" class="btn ghost" data-action="forget_key" '
+               'title="Remove the saved key from this computer">Forget key</button>'
+               if state.services.settings.key_source == "settings" else "")
+            +
             '<button type="button" class="btn ghost" data-action="check_allowance" '
             'title="Reads the calls left this month. Reading it is free.">'
             "Check allowance</button></div>"
@@ -686,6 +716,9 @@ class Update:
 
     regions: tuple = ()
     close: bool = False
+    #: Class-form boxes whose state the plugin changed: ``(class, field, on)``.
+    #: They are set in place, so a field being typed in is never re-rendered.
+    checks: tuple = ()
 
 
 ALL = REGIONS
@@ -737,6 +770,7 @@ def _form(session: Session, message: Any, ui: UiPort) -> Update:
     if name not in state.forms:
         return Update(())
     value = message.get("value")
+    before = state.forms[name]
     if field in _FORM_BOOLS:
         state.set_form(name, **{field: bool(value)})
     elif field in _FORM_TEXTS:
@@ -748,7 +782,13 @@ def _form(session: Session, message: Any, ui: UiPort) -> Update:
         state.set_form(name, extra_layers=tuple(x for x in (value or ()) if x in layers))
     else:
         return Update(())
-    return Update(("footer",))
+    after = state.forms[name]
+    checks = tuple(
+        (name, box, getattr(after, box))
+        for box in ("selected", "single_ended")
+        if box != field and getattr(before, box) != getattr(after, box)
+    )
+    return Update(("footer",), checks=checks)
 
 
 def _mask(session: Session, message: Any, ui: UiPort) -> Update:
@@ -758,6 +798,11 @@ def _mask(session: Session, message: Any, ui: UiPort) -> Update:
 
 def _grid(session: Session, message: Any, ui: UiPort) -> Update:
     session.state.grid_text = str(message.get("text") or "")
+    return Update(("footer",))
+
+
+def _rise(session: Session, message: Any, ui: UiPort) -> Update:
+    session.state.temp_rise_text = str(message.get("text") or "")
     return Update(("footer",))
 
 
@@ -833,6 +878,14 @@ def _save_key(session: Session, message: Any, ui: UiPort) -> Update:
     return Update(("header", "footer", "panel"))
 
 
+def _forget_key(session: Session, message: Any, ui: UiPort) -> Update:
+    if session.panel != "key":
+        return Update(())
+    text = session.state.forget_key()
+    session.panel, session.notice, session.notice_error = "key", text, False
+    return Update(("header", "footer", "panel"))
+
+
 def _check_allowance(session: Session, message: Any, ui: UiPort) -> Update:
     session.state.refresh_usage()
     refused = _auth_refusal(session.state)
@@ -901,9 +954,9 @@ def _close(session: Session, message: Any, ui: UiPort) -> Update:
 _ACTIONS = {
     "ready": lambda session, message, ui: Update(()),
     "step": _step, "plane": _plane, "reset_planes": _reset_planes,
-    "form": _form, "mask": _mask, "grid": _grid,
+    "form": _form, "mask": _mask, "grid": _grid, "rise": _rise,
     "run": _run, "run_confirmed": _run_confirmed,
-    "key": _key, "get_key": _get_key, "save_key": _save_key,
+    "key": _key, "get_key": _get_key, "save_key": _save_key, "forget_key": _forget_key,
     "check_allowance": _check_allowance,
     "write": _write, "restore": _restore, "confirm": _confirm, "copy_values": _copy_values,
     "close_panel": _close_panel, "open": _open, "close": _close,
@@ -932,12 +985,16 @@ def reply(session: Session, raw: str, ui: UiPort) -> Reply:
     update = handle(session, message, ui)
     if update.close:
         return Reply(close=True)
-    if not update.regions:
+    if not update.regions and not update.checks:
         return Reply()
-    return Reply(script=update_script(session, update.regions))
+    return Reply(script=update_script(session, update.regions, update.checks))
 
 
-def update_script(session: Session, names: Sequence[str]) -> str:
-    """The script that replaces regions *names* with their current HTML."""
+def update_script(session: Session, names: Sequence[str], checks: Sequence = ()) -> str:
+    """The script that replaces regions *names* with their current HTML, then sets
+    the class-form boxes in *checks* (``(class, field, on)``) in place."""
     regions = render_regions(session)
-    return f"rftoolsUpdate({json.dumps({name: regions[name] for name in names})});"
+    script = f"rftoolsUpdate({json.dumps({name: regions[name] for name in names})});"
+    if checks:
+        script += f"rftoolsChecks({json.dumps([list(c) for c in checks])});"
+    return script

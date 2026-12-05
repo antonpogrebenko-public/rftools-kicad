@@ -182,8 +182,15 @@ def test_reply_turns_a_message_into_the_regions_to_update(tmp_path):
     assert U.reply(session, '{"action": "ready"}', ui) == U.Reply(ready=True)
     typed = U.reply(session, json.dumps(
         {"action": "form", "name": "HighSpeed", "field": "current", "value": "2"}), ui)
-    assert typed.script.startswith("rftoolsUpdate(") and typed.script.endswith(");")
-    assert list(json.loads(typed.script[len("rftoolsUpdate("):-2])) == ["footer"]
+    update, checks = typed.script.split(";rftoolsChecks(")
+    assert update.startswith("rftoolsUpdate(") and update.endswith(")")
+    assert list(json.loads(update[len("rftoolsUpdate("):-1])) == ["footer"]
+    # The class ticks itself and its Z0 box unticks, set in place, not re-rendered.
+    assert json.loads(checks[:-2]) == [["HighSpeed", "selected", True],
+                                       ["HighSpeed", "single_ended", False]]
+    again = U.reply(session, json.dumps(
+        {"action": "form", "name": "HighSpeed", "field": "current", "value": "2.5"}), ui)
+    assert "rftoolsChecks" not in again.script  # nothing changed: no boxes to set
     assert U.reply(session, "not json", ui) == U.Reply()
     assert U.reply(session, '["a list"]', ui) == U.Reply()
     assert U.reply(session, '{"action": "close"}', ui).close
@@ -275,3 +282,27 @@ def test_the_native_windows_notes_are_in_the_page(tmp_path):
     footer = U.render_regions(U.Session(state, step="results"))["footer"]
     mode, reason = state.write_mode()
     assert mode is None and reason and U.e(reason) in footer
+
+
+def test_badges_warn_out_of_range_and_show_cached_beside_the_verdict():
+    """An outside result wore the green "in range" style; a cached one kept only
+    "cached" (review 2026-12-05)."""
+    from types import SimpleNamespace as Row
+
+    def badges(**kw):
+        return U._badges(Row(**{"status": "ok", "range": "inside", "cached": False, **kw}))
+
+    assert badges() == '<span class="badge pass">in range</span>'
+    outside = badges(range="outside: traceWidth 0.05 mm below the minimum 0.1 mm", cached=True)
+    assert outside == ('<span class="badge warn">out of range</span>'
+                       '<span class="badge muted">cached</span>')
+    assert badges(status="unreachable").startswith('<span class="badge warn">unreachable')
+
+
+def test_the_header_counts_with_separators_and_names_the_key(tmp_path):
+    state, _ = project_state(tmp_path)
+    state.usage = dict(allowance=10000, remaining=9997, used=3, tier="API",
+                       resetAt="2027-01-01T00:00:00+00:00")
+    header = U.render_regions(U.start(state))["header"]
+    assert "9,997 of 10,000" in header and header.count("<i") <= 5 + 1
+    assert state.services.settings.key_id in header

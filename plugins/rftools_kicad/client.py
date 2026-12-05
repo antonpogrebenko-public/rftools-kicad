@@ -62,6 +62,9 @@ log = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://rftools.io/api/py/v1"
 DEFAULT_TIMEOUT = 30.0
+#: The allowance read runs as the window opens, on its thread: a stalled network
+#: froze the window for the full timeout (review 2026-12-05).
+USAGE_TIMEOUT = 8.0
 USER_AGENT = f"rftools-kicad/{__version__}"
 
 #: Answers retried (with a 1 s, then 2 s pause) before they become a ServiceError.
@@ -357,9 +360,10 @@ class Client:
         if self._api_key:
             # Unredirected: a redirect to another host never receives the key.
             request.add_unredirected_header("X-API-Key", self._api_key)
+        timeout = min(self.timeout, USAGE_TIMEOUT) if path == "/usage" else self.timeout
         try:
             try:
-                response = self._opener.open(request, timeout=self.timeout)
+                response = self._opener.open(request, timeout=timeout)
             except urllib.error.HTTPError as refused:  # a non-2xx answer is still an answer
                 status, headers, raw = refused.code, refused.headers, _read_quietly(refused)
             else:

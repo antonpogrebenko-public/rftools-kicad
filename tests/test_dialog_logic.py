@@ -148,7 +148,8 @@ def test_the_stackups_problems_are_listed(tmp_path):
 
 def test_the_form_becomes_class_requests(tmp_path):
     state = state_for(tmp_path, layer_model(four_layer()))
-    state.set_form("HighSpeed", selected=True, impedance_target="50", current="2,5",
+    state.set_form("HighSpeed", selected=True, single_ended=True,
+                   impedance_target="50", current="2,5",
                    layer="F.Cu", extra_layers=("B.Cu", "F.Cu"), via=True)
     state.set_form("USB", selected=True, single_ended=False, diff_target="90")
     [high, usb], errors = state.requests()
@@ -160,7 +161,8 @@ def test_the_form_becomes_class_requests(tmp_path):
 
 def test_bad_entries_are_named_and_block_the_run(tmp_path):
     state = state_for(tmp_path)
-    state.set_form("HighSpeed", selected=True, impedance_target="fifty", current="0")
+    state.set_form("HighSpeed", selected=True, single_ended=True,
+                   impedance_target="fifty", current="0")
     state.set_form("Power", selected=True, single_ended=False)
     state.grid_text = "2"
     errors = state.errors()
@@ -180,23 +182,24 @@ def test_nothing_selected_cannot_run(tmp_path):
 
 def test_a_coplanar_gap_is_offered_per_class(tmp_path):
     state = state_for(tmp_path)
-    state.set_form("HighSpeed", selected=True, cpw_gap="0.2", impedance_target="50")
+    state.set_form("HighSpeed", selected=True, single_ended=True,
+                   cpw_gap="0.2", impedance_target="50")
     items = state.plan().items
     assert [i.computation.slug for i in items] == [COPLANAR, COPLANAR]
     assert D.figure_label(items[0]) == "Z₀ at the class width (grounded CPW, gap 0.2 mm)"
-    assert D.figure_label(items[1]) == "Width for 50 Ω"
+    assert D.figure_label(items[1]) == "Width for 50 Ω (grounded CPW, gap 0.2 mm)"
 
 
 def test_the_solder_mask_option_and_the_grid_reach_the_requests(tmp_path):
     state = state_for(tmp_path)
     state.solder_mask_cover = True
     state.grid_text = "0.01"
-    state.set_form("HighSpeed", selected=True, impedance_target="50")
+    state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="50")
     impedance, width = state.plan().items
     assert impedance.computation.slug == "controlled-impedance"
     assert D.figure_label(impedance).endswith("(under solder mask)")
     assert width.computation.grid == 0.01
-    assert state.saved_options() == {"solder_mask_cover": True, "grid": 0.01}
+    assert state.saved_options() == {"solder_mask_cover": True, "grid": 0.01, "temp_rise_c": 10.0}
 
 
 # ── (c) Budget and key ───────────────────────────────────────────────────────
@@ -213,7 +216,8 @@ def reference_state(tmp_path, **kwargs):
                          diff_pair_gap_nm=150000, clearance_nm=150000,
                          via_diameter_nm=450000, via_drill_nm=200000)
     state = state_for(tmp_path, layer_model(stackup), [se50, usb], **kwargs)
-    state.set_form("SE50", selected=True, impedance_target="50", current="2", via=True,
+    state.set_form("SE50", selected=True, single_ended=True,
+                   impedance_target="50", current="2", via=True,
                    layer="F.Cu", extra_layers=("B.Cu",))
     state.set_form("USB", selected=True, single_ended=False, diff_target="90", current="0.5",
                    via=True, layer="F.Cu", extra_layers=("B.Cu",))
@@ -223,15 +227,15 @@ def reference_state(tmp_path, **kwargs):
 def test_the_budget_line_states_calls_and_allowance_before_any_calculation(tmp_path):
     state = reference_state(tmp_path)
     assert state.budget_line() == (
-        "This run will use at most 12 API calls. Check the allowance to see how many remain."
+        "This run will use at most 10 API calls. Check the allowance to see how many remain."
     )
     state.refresh_usage()
     assert state.budget_line() == (
-        "This run will use at most 12 API calls; 40 of 50 remain this month, "
-        "resetting 2026-10-01T00:00:00Z."
+        "This run will use at most 10 API calls; 40 of 50 remain this month, "
+        "resetting 2026-10-01."
     )
     ok, message = state.run_check()
-    assert ok and "at most 12 API calls; 40 of 50 remain" in message
+    assert ok and "at most 10 API calls; 40 of 50 remain" in message
     assert [c[0] for c in state.services.client.calls] == ["usage"]  # free, and nothing else
 
 
@@ -302,7 +306,8 @@ def test_a_malformed_key_is_refused_before_any_request(tmp_path):
 
 def test_a_run_shows_current_suggested_achieved_formula_range_engine_and_cache(tmp_path):
     state = state_for(tmp_path)
-    state.set_form("HighSpeed", selected=True, impedance_target="50", current="2", via=True)
+    state.set_form("HighSpeed", selected=True, single_ended=True,
+                   impedance_target="50", current="2", via=True)
     summary = state.run()
     assert summary.requests == 4 and summary.refusals == ()
     impedance, width, current, via = summary.rows
@@ -314,7 +319,7 @@ def test_a_run_shows_current_suggested_achieved_formula_range_engine_and_cache(t
     assert width.label == "Width for 50 Ω" and width.current == "0.2 mm"
     assert width.suggested == "0.284 mm" and width.achieved == "50.00 Ω"
     assert width.suggested_mm == 0.284 and width.status == D.OK
-    assert current.label == "Width for 2 A"
+    assert current.label == "Width for 2 A at a 10 °C rise"
     assert current.suggested == "0.5895 mm, IPC-2152 Fig. 5-1" and current.current == "0.2 mm"
     assert current.suggested_mm == 0.5894802402825302
     assert via.current == "0.6 / 0.3 mm (pad / drill)"
@@ -357,18 +362,20 @@ def test_a_402_mid_run_keeps_what_was_computed_and_says_how_to_get_more(tmp_path
         return answer(slug, inputs)
 
     state = state_for(tmp_path, client=FakeClient(calculate=calculate, solve=solver()))
-    state.set_form("HighSpeed", selected=True, impedance_target="50", current="2", via=True)
+    state.set_form("HighSpeed", selected=True, single_ended=True,
+                   impedance_target="50", current="2", via=True)
     state.set_form("Power", selected=True)
     summary = state.run()
-    rows = summary.rows
-    assert rows[0].ok and rows[1].ok  # Z₀, then the solve
-    assert rows[2].status == D.REFUSED  # the current: the 402
-    assert all(r.status == D.REFUSED for r in rows[3:])  # nothing more is asked
+    rows = summary.rows  # in the plan's order: Z0, the solve, the current, the via, Power's Z0
+    # The run asks the solve and the current first, then the via, which gets the 402.
+    assert rows[1].ok and rows[2].ok
+    assert rows[3].status == D.REFUSED
+    assert rows[0].status == D.REFUSED and rows[4].status == D.REFUSED  # nothing more is asked
     [message] = summary.refusals
-    assert "used up" in message and "reset at 2026-10-01T00:00:00Z" in message
+    assert "used up" in message and "reset on 2026-10-01" in message
     assert "https://rftools.io/pricing" in message and "overage=1" in message
     assert summary.requests == 3
-    assert rows[0].achieved == "52.25 Ω"  # still shown
+    assert rows[1].achieved == "50.00 Ω"  # still shown
 
 
 def test_offline_shows_cached_results_and_a_retry_runs_again(tmp_path):
@@ -388,7 +395,7 @@ def test_offline_shows_cached_results_and_a_retry_runs_again(tmp_path):
 def test_an_unreachable_target_shows_the_nearest_and_proposes_nothing(tmp_path):
     client = FakeClient(calculate=answer, solve=solver(value=0.02, reached=False, achieved=121.5))
     state = state_for(tmp_path, client=client, project=FakeProject(FakeKiCad(sample_classes())))
-    state.set_form("HighSpeed", selected=True, impedance_target="150")
+    state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="150")
     impedance, row = state.run().rows  # a target also shows the class width's impedance
     assert impedance.ok
     assert row.status == D.UNREACHABLE
@@ -402,12 +409,27 @@ def test_an_unreachable_target_shows_the_nearest_and_proposes_nothing(tmp_path):
 
 def test_a_problem_is_a_row_not_a_call(tmp_path):
     state = state_for(tmp_path, classes=[NetClassValues("Bare")])
-    state.set_form("Bare", selected=True, via=True)
+    state.set_form("Bare", selected=True, via=True, single_ended=True)
     summary = state.run()
     assert [r.status for r in summary.rows] == [D.PROBLEM, D.PROBLEM]
     assert summary.rows[0].note == "Net class Bare has no track width."
     assert "has no via diameter" in summary.rows[1].note
     assert summary.requests == 0
+
+
+def test_the_z0_box_follows_the_class_until_the_user_sets_it(tmp_path):
+    """A 2 A class spent a call on Z0 nobody asked for (install test 2026-12-05)."""
+    state = state_for(tmp_path)
+    assert state.forms["Power"].single_ended and not state.forms["Power"].selected
+    form = state.set_form("Power", current="2")
+    assert form.selected and not form.single_ended  # typing a value ticks the class
+    form = state.set_form("Power", current="")
+    assert form.single_ended  # nothing else asked: Z0 again
+    state.set_form("Power", single_ended=True)
+    form = state.set_form("Power", current="2")
+    assert form.single_ended  # the user's own choice stays
+    form = state.set_form("HighSpeed", via=True)
+    assert form.selected and not form.single_ended
 
 
 def test_cached_only_spends_nothing_and_says_why(tmp_path):
@@ -435,7 +457,7 @@ def project_state(tmp_path, version=FIXED_KICAD, **kwargs):
 def test_apply_previews_writes_and_restores_the_selected_classes(tmp_path):
     state, kicad = project_state(tmp_path)
     original = kicad.serialized()
-    state.set_form("HighSpeed", selected=True, impedance_target="50")
+    state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="50")
     state.set_form("USB", selected=True, single_ended=False, diff_target="90")
     state.set_form("Default", selected=True)  # computed, nothing to propose
     state.run()
@@ -486,7 +508,8 @@ def test_without_a_target_a_current_proposes_the_ipc_width_rounded_up(tmp_path):
 
 def test_an_impedance_width_narrower_than_the_current_needs_is_flagged(tmp_path):
     state, _ = project_state(tmp_path)
-    state.set_form("HighSpeed", selected=True, impedance_target="50", current="3")
+    state.set_form("HighSpeed", selected=True, single_ended=True,
+                   impedance_target="50", current="3")
     state.run()
     proposals, notes = state.proposals()
     assert proposals == {"HighSpeed": {N.TRACK_WIDTH: 284000}}
@@ -515,7 +538,7 @@ def test_inside_the_thermal_models_range_the_board_specific_width_is_suggested(t
                                             "planeCopperWeight", "isExternal")} == {
         "boardThickness": 1.6, "planeDistance": 0.2, "planeCopperWeight": 1.0, "isExternal": 1,
     }
-    assert row.label == "Width for 2 A" and row.ok
+    assert row.label == "Width for 2 A at a 10 °C rise" and row.ok
     assert row.suggested == "0.4123 mm, rftools thermal model (board-specific)"
     assert row.suggested_mm == 0.4123 and row.widths.board_proposed
     assert "2152" not in row.suggested
@@ -544,11 +567,11 @@ def test_outside_the_thermal_models_range_figure_5_1_is_suggested(tmp_path):
 def test_with_the_planes_guessed_the_current_credits_none_and_says_so(tmp_path):
     client = FakeClient(calculate=current_answer(), solve=solver())
     state = state_for(tmp_path, layer_model(four_layer(roles=False)), client=client)
-    assert "credits no copper plane under the trace" in state.plane_source_text()
+    assert "no copper plane is credited under a current" in state.plane_source_text()
     state.set_form("HighSpeed", selected=True, single_ended=False, current="2")
     [row] = state.run().rows
     assert client.metered[0][1]["inputs"]["planeDistance"] == 0
-    assert ("(1.6 mm thick; no plane credited until the planes are chosen on the Layer model tab)"
+    assert ("(1.6 mm thick; no plane credited until the planes are chosen in the Layer model step)"
             in row.note)
     # Marking the planes credits In1.Cu.
     state.set_plane("F.Cu", False)
@@ -587,7 +610,8 @@ def test_a_current_proposes_figure_5_1_outside_the_range(tmp_path):
 def test_an_impedance_width_narrower_than_the_board_specific_width_names_its_method(tmp_path):
     client = FakeClient(calculate=current_answer(chart=1.2, board=0.8123), solve=solver())
     state, _ = project_state(tmp_path, model=layer_model(four_layer()), client=client)
-    state.set_form("HighSpeed", selected=True, impedance_target="50", current="3")
+    state.set_form("HighSpeed", selected=True, single_ended=True,
+                   impedance_target="50", current="3")
     state.run()
     proposals, notes = state.proposals()
     assert proposals == {"HighSpeed": {N.TRACK_WIDTH: 284000}}
@@ -623,7 +647,7 @@ def test_the_range_names_the_thermal_model_when_it_alone_is_outside(tmp_path):
 
 def test_changing_the_model_after_a_run_blocks_the_write_until_run_again(tmp_path):
     state, kicad = project_state(tmp_path)
-    state.set_form("HighSpeed", selected=True, impedance_target="50")
+    state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="50")
     state.run()
     state.set_plane("F.Cu", False)
     assert state.results_stale
@@ -636,7 +660,7 @@ def test_changing_the_model_after_a_run_blocks_the_write_until_run_again(tmp_pat
 
 def test_the_write_is_unavailable_with_its_reason(tmp_path):
     state = state_for(tmp_path, project=None)
-    state.set_form("HighSpeed", selected=True, impedance_target="50")
+    state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="50")
     state.run()
     assert state.write_mode()[0] is None
     preview, reason = state.preview()
@@ -646,7 +670,7 @@ def test_the_write_is_unavailable_with_its_reason(tmp_path):
 
 def test_on_kicad_10_0_6_the_values_are_listed_for_board_setup_and_not_written(tmp_path):
     state, kicad = project_state(tmp_path, version=BROKEN_KICAD)
-    state.set_form("HighSpeed", selected=True, impedance_target="50")
+    state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="50")
     state.run()
     mode, reason = state.write_mode()
     assert mode == D.MANUAL
@@ -675,7 +699,7 @@ def test_on_kicad_10_0_6_the_values_are_listed_for_board_setup_and_not_written(t
 
 def test_a_kicad_version_that_cannot_be_read_is_entered_by_hand(tmp_path):
     state, kicad = project_state(tmp_path, version=None)
-    state.set_form("HighSpeed", selected=True, impedance_target="50")
+    state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="50")
     state.run()
     mode, reason = state.write_mode()
     assert mode == D.MANUAL and reason.startswith("KiCad's version could not be read")
@@ -686,7 +710,7 @@ def test_a_kicad_version_that_cannot_be_read_is_entered_by_hand(tmp_path):
 
 def test_the_history_is_shown_for_entering_by_hand_on_10_0_6(tmp_path):
     state, kicad = project_state(tmp_path)
-    state.set_form("HighSpeed", selected=True, impedance_target="50")
+    state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="50")
     state.run()
     assert state.write_mode() == (D.WRITE, None)
     assert state.apply(state.preview()[0], lambda p: True).applied
@@ -736,7 +760,7 @@ def test_the_state_works_with_mains_services(tmp_path, monkeypatch):
                           kicad=kicad, board=FakeBoard(kicad), project=project)
     state = D.DialogState(layer_model(two_layer()), CLASSES, services)
     assert state.grid_text == "0.01"
-    state.set_form("HighSpeed", selected=True, impedance_target="50")
+    state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="50")
     state.refresh_usage()
     assert "at most 2 API calls; 40 of 50 remain" in state.budget_line()
     summary = state.run()
@@ -751,3 +775,80 @@ def test_the_six_layer_board_computes_its_inner_layer_as_stripline(tmp_path):
     state.set_form("HighSpeed", selected=True, layer="In2.Cu")
     [row] = state.run().rows
     assert row.calculator == STRIPLINE and row.layer == "In2.Cu"
+
+
+def test_the_temperature_rise_is_chosen_sent_saved_and_named(tmp_path):
+    """It was fixed at 10 °C, could not be set and was not shown (install test 2026-12-05)."""
+    state = state_for(tmp_path)
+    state.set_form("Power", current="2")
+    state.temp_rise_text = "20"
+    [item] = [i for i in state.plan().items if i.figure == D.FIGURE_CURRENT]
+    assert item.computation.input_dict["tempRise"] == 20.0
+    assert D.figure_label(item) == "Width for 2 A at a 20 °C rise"
+    assert state.saved_options()["temp_rise_c"] == 20.0
+    state.temp_rise_text = "150"
+    assert "between 1 and 100 °C" in "\n".join(state.errors())
+    state.set_form("Power", current="")
+    state.set_form("HighSpeed", selected=True)
+    assert not any("temperature" in e for e in state.errors())  # no current: not asked
+
+
+def test_a_plane_switch_undone_returns_to_the_proposal(tmp_path):
+    """Re-ticking F.Cu left all four layers planes and nothing computed (review 2026-12-05)."""
+    state = state_for(tmp_path, layer_model(four_layer(roles=False)))
+    proposed = state.trace_layers()
+    state.set_plane("F.Cu", False)
+    assert state.model.plane_source == "override"
+    state.set_plane("F.Cu", True)
+    assert state.model is state.proposed_model and state.trace_layers() == proposed
+
+
+def test_every_layer_a_plane_is_named_as_nothing_to_compute(tmp_path):
+    state = state_for(tmp_path, layer_model(four_layer()))  # In1 and In2 typed as planes
+    state.set_plane("F.Cu", True)
+    state.set_plane("B.Cu", True)
+    assert state.trace_layers() == []
+    assert D.NO_TRACE_LAYER_TEXT in state.problems()
+
+
+def test_a_two_layer_board_says_to_leave_both_ticked(tmp_path):
+    state = state_for(tmp_path)  # two layers, planes by adjacency
+    assert "leave both ticked unless one side is a solid pour" in state.plane_source_text()
+    assert "A tick means a solid reference plane" in state.plane_source_text()
+    four = state_for(tmp_path, layer_model(four_layer(roles=False)))
+    assert "two-layer" not in four.plane_source_text()
+
+
+def test_cancel_stops_the_run_and_keeps_what_was_computed(tmp_path):
+    state = state_for(tmp_path)
+    state.set_form("HighSpeed", selected=True)
+    state.set_form("Power", selected=True)
+    calls = []
+
+    def progress(done, count, label):
+        calls.append(done)
+        return done < 1  # Cancel pressed after the first item
+
+    summary = state.run(progress)
+    first, second = summary.rows
+    assert first.ok and second.status == D.SKIPPED
+    assert second.note == "Not computed: the run was cancelled."
+    assert summary.requests == 1
+
+
+def test_a_write_marks_the_results_as_the_old_values(tmp_path):
+    state = state_for(tmp_path)
+    state.set_form("HighSpeed", selected=True)
+    state.run()
+    state.services.project = type("P", (), {"get_net_classes": lambda self: []})()
+    state.reload_netclasses()
+    assert state.results_stale and state.stale_reason == D.STALE_CLASSES
+
+
+def test_forget_key_removes_the_saved_key(tmp_path):
+    state = state_for(tmp_path)
+    ok, _ = state.save_key(KEY)
+    assert ok and state.has_key
+    message = state.forget_key()
+    assert not state.has_key and message.startswith("Removed key rfc_")
+    assert "apiKey" not in json.loads(state.services.settings.path.read_text())

@@ -42,7 +42,7 @@
       }
     } else if (message.action === "mask") {
       message.on = el.checked;
-    } else if (message.action === "grid") {
+    } else if (message.action === "grid" || message.action === "rise") {
       message.text = el.value;
     }
     return message;
@@ -102,6 +102,18 @@
     for (var name in regions) {
       var node = document.getElementById("r-" + name);
       if (node) node.innerHTML = regions[name];
+    }
+  };
+
+  // Class-form boxes the plugin changed (a class ticked when a value is typed
+  // in it, its Z0 box following the class), set without re-rendering the row.
+  window.rftoolsChecks = function (checks) {
+    for (var i = 0; i < checks.length; i++) {
+      var boxes = document.querySelectorAll('input[type="checkbox"][data-action="form"]');
+      for (var j = 0; j < boxes.length; j++) {
+        var box = boxes[j];
+        if (box.dataset.name === checks[i][0] && box.dataset.field === checks[i][1]) box.checked = !!checks[i][2];
+      }
     }
   };
 

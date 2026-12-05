@@ -63,6 +63,10 @@ def present(
     return 0
 
 
+#: Set to 1 to let the report spend calls (within the allowance).
+RUN_ENV = "RFTOOLS_REPORT_RUN"
+
+
 def run_defaults(state: DialogState) -> tuple:
     """Run the report's figures within the allowance.
 
@@ -81,6 +85,19 @@ def run_defaults(state: DialogState) -> tuple:
     state.refresh_usage()
     budget = state.budget()
     line = state.budget_line()
+    # The report has no Run button, so it spends nothing unless asked: it used to
+    # run every class on every layer as soon as the run fitted the allowance, on
+    # each click of the toolbar button (review 2026-12-05).
+    if budget.calls and os.environ.get(RUN_ENV) != "1":
+        notes.append(
+            f"Only cached results are shown: this report spends no API calls by itself. "
+            f"Computing the rest would use at most {budget.calls} "
+            f"call{'' if budget.calls == 1 else 's'}. To compute, install wxPython "
+            f"(python3-wxgtk4.0) for the full window, or set {RUN_ENV}=1 and run the action "
+            "again."
+        )
+        state.run(cached_only=True, skip_reason="Not computed: the report spends no calls.")
+        return notes, line
     if budget.calls == 0 or budget.fits:
         state.run()
         return notes, line

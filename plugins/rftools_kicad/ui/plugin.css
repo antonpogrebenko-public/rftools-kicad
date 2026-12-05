@@ -17,10 +17,16 @@ body {
 .doc .win { height: auto; min-height: 100%; }
 
 /* Header */
+/* One row at the window's default width whatever the allowance: the layers chip
+   gives way first. A 10,000-call key used to push the allowance onto a second row
+   (install test 2026-12-05). Narrower than that, the header wraps. */
 .top {
-  flex: none; display: flex; align-items: center; gap: 18px; padding: 12px 20px;
-  background: var(--card); border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  flex: none; display: flex; align-items: center; gap: 14px; padding: 12px 20px;
+  background: var(--card); border-bottom: 1px solid var(--border); flex-wrap: nowrap;
 }
+@media (max-width: 1000px) { .top { flex-wrap: wrap; } }
+.top > .brand, .top > .seg, .top > .allow { flex-shrink: 0; }
+.top > .chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand { display: flex; align-items: center; gap: 8px; }
 .brand .mark { width: 24px; height: 24px; }
 .brand .words { width: 66px; height: 19.5px; color: var(--foreground); }
@@ -42,6 +48,8 @@ body {
 .allow { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; padding: 0; }
 .allow .row { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--muted-foreground); }
 .allow strong { font: 500 12.5px var(--num); color: var(--foreground); }
+.allow .row { white-space: nowrap; }
+.allow .keyid { font: 11.5px var(--num); color: var(--subtle); }
 .meter { display: flex; gap: 3px; }
 .meter i { width: 16px; height: 5px; border-radius: 2px; background: var(--border-strong); display: block; }
 .meter i.f { background: var(--primary); }

@@ -26,9 +26,9 @@ figures + 2 current + 2 via = 12 calls.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from rftools_kicad.api import Api, Refusal
+from rftools_kicad.api import Api, Refusal, reset_date
 from rftools_kicad.cache import cache_key
 from rftools_kicad.mapping import (
     DEFAULT_OPTIONS,
@@ -63,12 +63,13 @@ class ClassRequest:
     layers: tuple = ()
     #: Compute single-ended impedance at the class's track width on each layer.
     single_ended: bool = True
-    #: Single-ended target, Ω: a width per layer (implies ``single_ended``).
+    #: Single-ended target, Ω: a width per layer. Its solve only: the impedance
+    #: at the class's present width is ``single_ended``'s, a call of its own.
     impedance_target: float | None = None
     #: Compute differential impedance at the class's pair width and gap.
     differential: bool = False
-    #: Differential target, Ω: a gap per layer at the class's pair width
-    #: (implies ``differential``).
+    #: Differential target, Ω: a gap per layer at the class's pair width. Its
+    #: solve only, as for ``impedance_target``.
     diff_target: float | None = None
     #: Current, A: one trace-width-current call on ``current_layer`` (else the
     #: first layer), for two widths. The board-specific width, once a planned
@@ -94,6 +95,8 @@ class PlannedItem:
     figure: str
     computation: Computation | None = None
     problem: str | None = None
+    #: Shown with the result: what the figure is not, though it was asked for.
+    note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -144,11 +147,19 @@ class Budget:
         if self.remaining is None:
             reason = f": {self.usage_refusal.message}" if self.usage_refusal else ""
             return f"{calls}. The allowance remaining could not be read{reason}"
-        left = f"{self.remaining}"
+        left = count(self.remaining)
         if self.allowance is not None:
-            left += f" of {self.allowance}"
-        reset = f", resetting {self.reset_at}" if self.reset_at else ""
+            left += f" of {count(self.allowance)}"
+        reset = f", resetting {reset_date(self.reset_at)}" if self.reset_at else ""
         return f"{calls}; {left} remain this month{reset}."
+
+
+def count(value) -> str:
+    """A call count with thousands separators: 9,997 rather than 9997."""
+    try:
+        return f"{int(value):,}"
+    except (TypeError, ValueError):
+        return str(value)
 
 
 def plan_run(
@@ -184,6 +195,19 @@ def plan_run(
     return Plan(tuple(items))
 
 
+#: The order a run spends calls in: what the user asked for, then the figures at
+#: the class's present values.
+_RUN_PRIORITY = {
+    FIGURE_WIDTH_FOR_TARGET: 0, FIGURE_GAP_FOR_TARGET: 0, FIGURE_CURRENT: 0,
+    FIGURE_VIA: 1, FIGURE_IMPEDANCE: 2, FIGURE_DIFF_IMPEDANCE: 2,
+}
+
+
+def run_order(items) -> list:
+    """The indexes of *items* in the order a run computes them (stable within a rank)."""
+    return sorted(range(len(items)), key=lambda i: _RUN_PRIORITY.get(items[i].figure, 1))
+
+
 def estimate(plan: Plan, api: Api) -> Budget:
     """Count the run's calls and read the allowance left; spends nothing."""
     computations = plan.computations
@@ -210,11 +234,13 @@ def _single_ended_items(model, request, layer, options, grid):
     width_mm = nc.mm("track_width_nm")
     items = []
     gap = request.cpw_gap_mm
-    if width_mm is not None:
+    if not request.single_ended:
+        pass  # a target alone: only its solve (the Z0 box is off)
+    elif width_mm is not None:
         items.append(_item(
             nc.name, layer, FIGURE_IMPEDANCE, _se_forward, model, layer, width_mm, options, gap
         ))
-    elif request.impedance_target is None:
+    else:
         items.append(PlannedItem(
             nc.name, layer, FIGURE_IMPEDANCE,
             problem=f"Net class {nc.name} has no track width.",
@@ -224,7 +250,16 @@ def _single_ended_items(model, request, layer, options, grid):
             nc.name, layer, FIGURE_WIDTH_FOR_TARGET,
             _width_solve, model, layer, width_mm, request.impedance_target, options, grid, gap,
         ))
+    structure = model.structure(layer)
+    if gap is not None and structure is not None and structure.kind != "microstrip":
+        note = (f"Computed as {structure.kind}: a coplanar gap applies to outer layers only, "
+                f"so the {_num_mm(gap)} gap was not used on {layer}.")
+        items = [replace(i, note=note) if i.problem is None else i for i in items]
     return items
+
+
+def _num_mm(value: float) -> str:
+    return f"{value:g} mm"
 
 
 def _se_forward(model, layer, width_mm, options, cpw_gap_mm=None) -> Computation:
@@ -236,19 +271,23 @@ def _se_forward(model, layer, width_mm, options, cpw_gap_mm=None) -> Computation
 
 
 def _width_solve(model, layer, width_mm, target, options, grid, cpw_gap_mm=None) -> Computation:
-    """The width solve, starting at the class's width, else the calculator's default."""
-    if width_mm is None:
-        slug = _se_forward(model, layer, 1.0, options, cpw_gap_mm).slug
-        width_mm = input_spec(slug, "traceWidth")["default"]
-    return target_request(_se_forward(model, layer, width_mm, options, cpw_gap_mm), target, grid)
+    """The width solve, always starting at the calculator's default width.
+
+    The start is part of the request, so it is part of the cache key: starting
+    at the class's width made a solve uncached as soon as the proposed width was
+    written, and "Run again" spent it a second time. The answer does not depend
+    on the start (impedance falls monotonically with width)."""
+    slug = _se_forward(model, layer, 1.0, options, cpw_gap_mm).slug
+    start = input_spec(slug, "traceWidth")["default"]
+    return target_request(_se_forward(model, layer, start, options, cpw_gap_mm), target, grid)
 
 
 def _gap_solve(model, layer, width_mm, gap_mm, target, grid) -> Computation:
-    """The gap solve at the class's pair width, starting at its gap, else the default."""
-    if gap_mm is None:
-        slug = differential(model, layer, width_mm, 1.0).slug
-        gap_mm = input_spec(slug, "traceSpacing")["default"]
-    return target_request(differential(model, layer, width_mm, gap_mm), target, grid)
+    """The gap solve at the class's pair width, starting at the calculator's default gap
+    (not the class's, for the reason :func:`_width_solve` gives)."""
+    slug = differential(model, layer, width_mm, 1.0).slug
+    start = input_spec(slug, "traceSpacing")["default"]
+    return target_request(differential(model, layer, width_mm, start), target, grid)
 
 
 def _pair_items(model, request, layer, grid):
@@ -261,11 +300,13 @@ def _pair_items(model, request, layer, grid):
             problem=f"Net class {nc.name} has no differential-pair width.",
         ))
         return items
-    if gap_mm is not None:
+    if not request.differential:
+        pass  # a target alone: only its solve
+    elif gap_mm is not None:
         items.append(_item(
             nc.name, layer, FIGURE_DIFF_IMPEDANCE, differential, model, layer, width_mm, gap_mm
         ))
-    elif request.diff_target is None:
+    else:
         items.append(PlannedItem(
             nc.name, layer, FIGURE_DIFF_IMPEDANCE,
             problem=f"Net class {nc.name} has no differential-pair gap.",

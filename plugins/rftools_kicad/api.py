@@ -64,7 +64,10 @@ NOT_FOUND = "not_found"  # 404
 STOPPING = frozenset({QUOTA, AUTH, RATE_LIMITED, OFFLINE, SERVICE})
 
 #: The longest a 429 is waited out before the run stops instead.
-MAX_RATE_LIMIT_WAIT = 120.0
+#: The longest "slow down" the plugin waits out, once, before retrying: the run
+#: holds the window, so a longer wait is shown as a refusal with its time
+#: instead (it was 120 s; review 2026-12-05).
+MAX_RATE_LIMIT_WAIT = 15.0
 #: The wait when a 429 names none.
 DEFAULT_RATE_LIMIT_WAIT = 60.0
 
@@ -112,6 +115,12 @@ class Outcome:
     def ok(self) -> bool:
         return self.response is not None
 
+
+
+def reset_date(reset_at) -> str:
+    """The allowance's reset as a date (2027-01-01), not an ISO timestamp."""
+    text = str(reset_at)
+    return text[:10] if len(text) >= 10 and text[4] == "-" and text[7] == "-" else text
 
 def make_client(api_key: str) -> Client:
     """The plugin's rftools.io client for *api_key*."""
@@ -307,7 +316,7 @@ def classify(
         overage = getattr(exc, "overage_url", None)
         parts = ["This account's rftools.io API calls for this month are used up."]
         if reset_at:
-            parts.append(f"They reset at {reset_at}.")
+            parts.append(f"They reset on {reset_date(reset_at)}.")
         parts.append(f"More calls: {upgrade}")
         if overage:
             parts.append(f"or turn on pay-as-you-go calls: {overage}")

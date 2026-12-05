@@ -230,6 +230,12 @@ class Services:
         self.settings = load_settings(self.settings.path)
         return usage
 
+    def forget_key(self) -> None:
+        from rftools_kicad.settings import forget_key, load_settings
+
+        forget_key(self.settings.path)
+        self.settings = load_settings(self.settings.path)
+
 
 def present(model: Any, netclasses: List[Any], services: Services) -> int:
     """The presentation layer's interface: show the model, run what the user selects.

@@ -12,7 +12,9 @@ name: Live golden cases
 #
 # Needs the repository secret RFTOOLS_API_KEY: a free key created through
 # https://rftools.io/dashboard/?newKey=1&client=kicad-plugin (task 5.4, with
-# the founder's approval). Without it the job reports a notice and passes.
+# the founder's approval; set 2026-12-05 as key kicad-ci). Without it the job
+# fails: until 2026-12-05 it passed with a notice, so for months it never ran
+# and missed G1 and G2 going stale (openspec kicad-plugin-test-fixes).
 
 on:
   schedule:
@@ -37,8 +39,8 @@ jobs:
         id: key
         run: |
           if [ -z "$RFTOOLS_API_KEY" ]; then
-            echo "::notice title=Live golden check skipped::The RFTOOLS_API_KEY secret is not set, so G1–G3b were not run against the production API. Add it under Settings > Secrets and variables > Actions to run them."
-            echo "set=false" >> "$GITHUB_OUTPUT"
+            echo "::error title=Live golden check cannot run::The RFTOOLS_API_KEY secret is not set, so G1–G3b cannot be checked against the production API. Add it under Settings > Secrets and variables > Actions."
+            exit 1
           else
             echo "set=true" >> "$GITHUB_OUTPUT"
           fi

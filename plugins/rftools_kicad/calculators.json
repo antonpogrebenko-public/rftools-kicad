@@ -175,7 +175,7 @@
         "guidedWavelength",
         "quarterWavelength"
       ],
-      "formulaRef": "S. B. Cohn, “Characteristic Impedance of the Shielded-Strip Transmission Line”, IRE Trans. MTT-2, 1954 (exact centred strip and thickness increment); off-centre fringing fitted to rftools.io’s 2-D method-of-moments solver (src/lib/pcb/__tests__/solver), within 0.75% over W/b 0.05–1.2 and a near-plane gap of 0.05–0.5 of b."
+      "formulaRef": "S. B. Cohn, “Characteristic Impedance of the Shielded-Strip Transmission Line”, IRE Trans. MTT-2, 1954 (exact centred strip); H. A. Wheeler, “Transmission-Line Properties of a Strip Line Between Parallel Planes”, IEEE Trans. MTT-26, 1978 (thickness factor, in Wadell’s Transmission Line Design Handbook §3.5.1); off-centre fringing fitted to rftools.io’s 2-D method-of-moments solver (src/lib/pcb/__tests__/solver), within 0.75% over W/b 0.05–1.2 and a near-plane gap of 0.05–0.5 of b."
     },
     "coplanar-waveguide": {
       "title": "Coplanar Waveguide Calculator (CPW & GCPW)",
@@ -239,7 +239,7 @@
         "guidedWavelength",
         "quarterWavelength"
       ],
-      "formulaRef": "R. N. Simons, \"Coplanar Waveguide Circuits, Components and Systems\", Wiley 2001, ch. 2"
+      "formulaRef": "R. N. Simons, \"Coplanar Waveguide Circuits, Components and Systems\", Wiley 2001, ch. 2 (zero-thickness line); copper thickness fitted to rftools.io’s field solver (impedance-field-solver)"
     },
     "differential-pair": {
       "title": "Differential Pair Impedance Calculator",

@@ -43,6 +43,7 @@ What happened:
   - the current width, 0.2 mm → 132.82412963196327 Ω;
   - the solve → **2.784 mm**, reached, 68 evaluations, 50.0001127254694 Ω. Both equal `golden/kicad-golden.json` G1 exactly.
   - **Since 2026-10-13** the golden G1 width is **2.781 mm** (unrounded 2.7807205259490893): rftools.io's microstrip engine took η₀/2π for the rounded 60 (fix-calculator-formulas-followup), which lowers every microstrip impedance 0.069 %. The figures above are this run's, against the API of that day.
+  - **Since 2026-11-11** it is **2.797 mm** (unrounded 2.7969650732216578, 49.99963252621717 Ω), and G2 is **57.30738904125468 Ω**: rftools.io's impedance models took the copper thickness from its field solver (impedance-field-solver 7.7). The plugin's copy of the golden file stayed at the old values until 2026-12-05, and the weekly live check, which would have caught it, was skipping for want of its key (openspec kicad-plugin-test-fixes).
 
   Both results carry `api@0c02e01f0c4d` and a `validRange` of `inside`. "Values for Board Setup…" listed the proposal, and nothing was written, since KiCad 10.0.6 blocks the write.
 
@@ -78,9 +79,22 @@ Run this on the first release that contains KiCad commit `d622c37a` (a later 10.
 Not yet run. KiCad 10.0.7 (6 October 2026) and 10.0.8 carry the net-class fix, so step 3's write can be tried on either. On at least two platforms (one Windows or macOS, one Linux), with the interpreter left at KiCad's default:
 
 1. Add `https://antonpogrebenko-public.github.io/rftools-kicad/repository.json` in the Plugin and Content Manager, install the plugin, and apply. Nothing else is installed first: no Python, no packages (on Linux, only the distribution's `python3-venv` and `python3-wxgtk4.0`).
-2. Run G1, G2, G3 and G3b on boards built from the stackups in `golden/kicad-golden.json`. Each result must match the golden file to a relative 1e-6. KiCad reports no layer types, so for G2 and G3b untick the signal layers first, leaving the case's power layers as the planes. G3's current row then credits no plane, and G3b's credits In1.Cu, a ½ oz plane 0.2 mm under F.Cu: its suggested width is the rftools thermal model's (board-specific), 0.5423 mm, with IPC-2152 Fig. 5-1's 2.0329 mm beside it.
+2. Run G1, G2, G3 and G3b on the boards `python3 scripts/make_golden_boards.py` builds in `golden/boards/` from the stackups in `golden/kicad-golden.json`. Each result must match the golden file to a relative 1e-6.
+   - **G1 and G3** (`rftools-golden-g1-g3`, two layers): leave **both** layers ticked, as the window opens. Each side is then computed against the other, which is G1's F.Cu over B.Cu, and a current credits no plane, which is G3. Route Z50 and Power2A on F.Cu; Z50 with a 50 Ω target, Power2A with 2 A at the default 10 °C rise. G1: 2.797 mm at 49.9996 Ω. G3: board-specific 1.0239 mm, IPC-2152 Fig. 5-1 2.0329 mm, IPC-2221 0.7814 mm.
+   - **G2** (`rftools-golden-g2`, six layers): leave only In1.Cu and In3.Cu ticked. Z_In2 on In2.Cu at 0.15 mm: 57.307 Ω (Z₀ ticked, no target).
+   - **G3b** (`rftools-golden-g3b`, four layers): leave only In1.Cu and In2.Cu ticked. Power2A, 2 A on F.Cu: board-specific 0.5423 mm (In1.Cu, a ½ oz plane 0.2 mm under F.Cu), with IPC-2152 Fig. 5-1's 2.0329 mm beside it.
+   - KiCad reports no layer types, so unticking is how the planes are chosen: a tick means a solid plane. On the two-layer board, unticking one side makes the other its plane, and unticking both leaves nothing to compute against (the trap in the 2026-12-05 run below).
 3. Apply and restore one net class on a KiCad later than 10.0.6. On 10.0.6, check that the values are listed for Board Setup and nothing is written.
-4. Record how many calls a first run of the four-layer reference board used, and name the board. A symmetric stack computes both outer layers in one call, so it uses 8 calls instead of 12.
+4. Record how many calls a first run of the four-layer reference board used, and name the board. Since 0.4.2 a target costs its solve only (Z₀ off), so the README's example uses 8 calls; a symmetric stack computes both outer layers in one call, so 6.
 
 | Date | Platform | KiCad | G1 | G2 | G3 | G3b | Apply / restore | First-run calls (board) |
 |---|---|---|---|---|---|---|---|---|
+
+### Run 1 — macOS, KiCad 10.0.8, plugin 0.4.1, 2026-12-05 (partial)
+
+Installed from the custom repository with the interpreter on Detect Automatically; the 0.4.1 window opened. The plugin reused a free key saved on 2026-09-26 (reinstalling keeps `settings.json`) until the founder switched to an API-plan key.
+
+- **G1 passed** against the current golden: 2.797 mm, 49.99963252621717 Ω (68 evaluations), exactly. The plugin repository's copy of the golden file still said 2.781 mm, stale since 2026-11-11; it was re-vendored the same day.
+- **G3:** IPC-2152 2.0328625490354195 mm and IPC-2221 0.7814374629086279 mm matched. The board-specific width came out 0.703 mm, not 1.0239, because the guide had B.Cu unticked: F.Cu stayed a plane, so the class was computed on B.Cu with F.Cu credited as a plane 1.51 mm away. The layer step above was rewritten.
+- Found and fixed in 0.4.2 (openspec `kicad-plugin-test-fixes`): the 2 A class also spent a call on Z₀ at its width; the 10 °C rise was fixed and not shown; the 10,000-call allowance pushed the header to a second row; the two-layer plane hint led to the wrong setup.
+- Not yet run: G2, G3b, the write and restore, Windows.

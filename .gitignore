@@ -8,3 +8,9 @@ dist/
 build/
 *.zip
 .DS_Store
+# KiCad's own files beside a project it has open (golden/boards/ is generated
+# by scripts/make_golden_boards.py; only the .kicad_pro and .kicad_pcb are kept)
+*.kicad_prl
+*.lck
+*-backups/
+fp-info-cache

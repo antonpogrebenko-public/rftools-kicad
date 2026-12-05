@@ -25,6 +25,7 @@ The frontend's `/docs/api` section, changelog entry and `/docs/python` went live
   - **Forward result:** impedance 50.0001127254694, equal to the golden web output.
   - **Provenance:** nine members, `version` `api@0c02e01f0c4d`, `validRange` `inside`, `inputs.traceWidth` 2.784.
   - **Since 2026-10-13** the golden G1 width is **2.781 mm** (unrounded 2.7807205259490893): rftools.io's microstrip engine took η₀/2π for the rounded 60 (fix-calculator-formulas-followup), which lowers every microstrip impedance 0.069 %. The figures above are this run's, against the API of that day.
+  - **Since 2026-11-11** it is **2.797 mm** (unrounded 2.7969650732216578, 49.99963252621717 Ω), and G2 is **57.30738904125468 Ω**: rftools.io's impedance models took the copper thickness from its field solver (impedance-field-solver 7.7). The plugin's copy of the golden file stayed at the old values until 2026-12-05, and the weekly live check, which would have caught it, was skipping for want of its key (openspec kicad-plugin-test-fixes).
   - **Usage headers:** `X-Usage-Used` rose from 1 to 2.
 - **A refusal** (`solveFor` set to the output `impedance`) answered 400 naming `solveFor`, and usage stayed at 2.
 

@@ -56,6 +56,7 @@ from rftools_kicad.budget import (
     Plan,
     PlannedItem,
     plan_run,
+    run_order,
 )
 from rftools_kicad.mapping import (
     CALCULATORS,
@@ -92,6 +93,8 @@ SKIPPED = "skipped"
 
 #: The largest manufacturing grid accepted, mm.
 MAX_GRID_MM = 1.0
+#: trace-width-current's allowed temperature rise, °C (its catalogue bounds).
+MIN_TEMP_RISE_C, MAX_TEMP_RISE_C = 1.0, 100.0
 
 #: How net-class values reach KiCad (:meth:`DialogState.write_mode`).
 WRITE = "write"  # the plugin writes them, after a preview and a confirmation
@@ -101,15 +104,36 @@ _UNREAD = object()
 
 PLANE_SOURCE_TEXT = {
     PLANES_FROM_ADJACENCY: (
-        "KiCad does not say which copper layers are planes, so every copper layer is "
-        "proposed as a reference plane for its neighbours, and each is also computed as a "
-        "signal layer against them. Untick the signal layers to choose the planes yourself: "
-        "then only unticked layers are computed. Until you do, the board-specific width for "
-        "a current (rftools thermal model) credits no copper plane under the trace."
+        "KiCad does not say which copper layers are planes, so until you choose, every "
+        "layer is computed as a signal layer against its neighbours, and no copper plane is "
+        "credited under a current. A tick means a solid reference plane that carries no "
+        "traces. To choose, leave ticked only the layers that are planes: the unticked ones "
+        "are then computed against them."
     ),
     PLANES_FROM_ROLES: "Planes proposed from the layers' types (power or mixed).",
-    "override": "Planes as you chose them. Unticked layers are computed as signal layers.",
+    "override": (
+        "Planes as you chose them: ticked layers are reference planes, unticked layers are "
+        "computed against them."
+    ),
 }
+
+STALE_LAYERS = "The layer model changed after this run: run again before writing widths."
+STALE_CLASSES = (
+    "The net classes changed after this run: run again to see the figures at their new "
+    "values (a target already solved is answered from the cache)."
+)
+
+#: Added on a two-layer board, where unticking reads as "this is a signal layer"
+#: but leaves the other side as its only plane (install test 2026-12-05).
+TWO_LAYER_TEXT = (
+    " On a two-layer board, leave both ticked unless one side is a solid pour: each side is "
+    "then computed against the other. Unticking both leaves nothing to compute against."
+)
+#: An override that leaves no layer to compute on.
+NO_TRACE_LAYER_TEXT = (
+    "Every copper layer is marked as a plane, so nothing is computed. Untick the layers "
+    "that carry traces, or reset to the proposal."
+)
 
 
 # ── Form values ──────────────────────────────────────────────────────────────
@@ -121,8 +145,11 @@ class ClassForm:
 
     name: str
     selected: bool = False
-    #: Compute the single-ended impedance at the class's track width.
+    #: Compute the single-ended impedance at the class's track width. It
+    #: follows the class until the user sets it (see :meth:`DialogState.set_form`).
     single_ended: bool = True
+    #: The user ticked or unticked the Z₀ box themselves.
+    single_ended_touched: bool = False
     impedance_target: str = ""  # Ω
     diff_target: str = ""  # Ω
     cpw_gap: str = ""  # mm; outer layers become grounded coplanar waveguide
@@ -213,6 +240,7 @@ class DialogState:
         options = services.options
         self.solder_mask_cover = bool(getattr(options, "solder_mask_cover", False))
         self.grid_text = _num(services.grid or DEFAULT_GRID_MM)
+        self.temp_rise_text = _num(getattr(options, "temp_rise_c", 10.0))
         first = self.trace_layers()[0] if self.trace_layers() else None
         self.forms: dict = {nc.name: ClassForm(nc.name, layer=first) for nc in self.netclasses}
         self.usage: dict | None = None
@@ -220,6 +248,8 @@ class DialogState:
         self.results: tuple = ()
         self.refusals: tuple = ()
         self.results_stale = False
+        #: Why the results no longer match the board (shown above them).
+        self.stale_reason = ""
         self._api: Api | None = None
         self._kicad_version: Any = _UNREAD
 
@@ -229,7 +259,10 @@ class DialogState:
         return [s.layer for s in self.model.structures]
 
     def plane_source_text(self) -> str:
-        return PLANE_SOURCE_TEXT.get(self.model.plane_source, "")
+        text = PLANE_SOURCE_TEXT.get(self.model.plane_source, "")
+        if len(self.model.copper) == 2 and self.model.plane_source != PLANES_FROM_ROLES:
+            text += TWO_LAYER_TEXT
+        return text
 
     def layer_rows(self) -> list:
         rows = []
@@ -248,15 +281,25 @@ class DialogState:
         return rows
 
     def problems(self) -> list:
-        return [p.message for p in self.model.problems]
+        problems = [p.message for p in self.model.problems]
+        if not self.trace_layers() and self.model.copper:
+            problems.append(NO_TRACE_LAYER_TEXT)
+        return problems
 
     def set_plane(self, layer: str, plane: bool) -> None:
-        """Mark or unmark *layer* as a reference plane and derive the model again."""
+        """Mark or unmark *layer* as a reference plane and derive the model again.
+
+        Choosing the proposal's own planes returns to the proposal, so a switch
+        undone is undone: re-ticking a layer used to leave every layer a plane and
+        nothing computed (review 2026-12-05)."""
         planes = set(self.model.planes)
         if plane:
             planes.add(layer)
         else:
             planes.discard(layer)
+        if planes == set(self.proposed_model.planes):
+            self.reset_planes()
+            return
         self._replace_model(self.model.with_planes(planes))
 
     def reset_planes(self) -> None:
@@ -271,6 +314,7 @@ class DialogState:
             self.forms[name] = replace(form, layer=layer, extra_layers=extra)
         if self.results:
             self.results_stale = True
+            self.stale_reason = STALE_LAYERS
 
     # ── (b) The net-class form ───────────────────────────────────────────────
 
@@ -281,7 +325,30 @@ class DialogState:
         raise KeyError(name)
 
     def set_form(self, name: str, **values: Any) -> ClassForm:
+        """Change a class's form. Two fields follow what the user entered:
+
+        - entering a target, gap, current or via ticks the class, since values typed
+          into an unticked row were otherwise ignored without a word;
+        - the Z₀ box (impedance at the class's width, one API call per layer) is on
+          for a class with nothing else asked and off once a target, current or via
+          is, until the user sets it themselves: a 2 A class spent a call on an
+          impedance nobody asked for (install test 2026-12-05).
+        """
+        if "single_ended" in values:
+            values["single_ended_touched"] = True
         form = replace(self.forms[name], **values)
+        entered = any(
+            str(values.get(field) or "").strip()
+            for field in ("impedance_target", "diff_target", "cpw_gap", "current")
+        ) or values.get("via") is True
+        if entered and "selected" not in values:
+            form = replace(form, selected=True)
+        if not form.single_ended_touched:
+            asked = any(
+                str(getattr(form, field)).strip()
+                for field in ("impedance_target", "diff_target", "current")
+            ) or form.via
+            form = replace(form, single_ended=not asked)
         self.forms[name] = form
         return form
 
@@ -305,8 +372,22 @@ class DialogState:
             return None, f"The grid must be at most {MAX_GRID_MM:g} mm."
         return value, None
 
+    def temp_rise(self) -> tuple:
+        """``(allowed temperature rise in °C, None)`` or ``(None, error)``."""
+        value, error = _number(self.temp_rise_text, "The temperature rise", "°C")
+        if error:
+            return None, error
+        if value is None:
+            return None, "Enter the temperature rise a current may cause, in °C (10 is usual)."
+        if not MIN_TEMP_RISE_C <= value <= MAX_TEMP_RISE_C:
+            return None, (f"The temperature rise must be between {MIN_TEMP_RISE_C:g} and "
+                          f"{MAX_TEMP_RISE_C:g} °C.")
+        return value, None
+
     def mapping_options(self) -> Any:
-        return replace(self.services.options, solder_mask_cover=self.solder_mask_cover)
+        rise, error = self.temp_rise()
+        options = replace(self.services.options, solder_mask_cover=self.solder_mask_cover)
+        return options if error else replace(options, temp_rise_c=rise)
 
     def requests(self) -> tuple:
         """``(ClassRequests for the selected classes, errors)``."""
@@ -354,9 +435,13 @@ class DialogState:
         return requests, errors
 
     def errors(self) -> list:
-        _, errors = self.requests()
+        requests, errors = self.requests()
         _, grid_error = self.grid()
-        return errors + ([grid_error] if grid_error else [])
+        errors = errors + ([grid_error] if grid_error else [])
+        if any(r.current_a is not None for r in requests):
+            _, rise_error = self.temp_rise()
+            errors += [rise_error] if rise_error else []
+        return errors
 
     def plan(self) -> Plan:
         requests, _ = self.requests()
@@ -420,6 +505,18 @@ class DialogState:
         if self.services.settings.key_source == SOURCE_ENVIRONMENT:
             message += " RFTOOLS_API_KEY is set, and the plugin uses it instead."
         return True, message
+
+    def forget_key(self) -> str:
+        """Remove the key saved in the plugin's settings; returns what to tell the user."""
+        old = self.services.settings.key_id
+        self.services.forget_key()
+        self._api = None
+        self.usage = None
+        self.usage_refusal = None
+        message = f"Removed key {old} from this computer." if old else "No key was saved."
+        if self.services.settings.key_source == SOURCE_ENVIRONMENT:
+            message += " RFTOOLS_API_KEY is still set, and the plugin uses it."
+        return message
 
     def api(self) -> tuple:
         """``(Api, None)`` or ``(None, why there is none)``."""
@@ -514,24 +611,34 @@ class DialogState:
             api = Api(None, self.services.cache)
         api.reset()
         before = api.requests
-        rows = []
         items = plan.items
-        for index, item in enumerate(items):
-            if progress is not None:
-                progress(index, len(items), f"{item.netclass} {item.layer or ''}".strip())
+        rows: list = [None] * len(items)
+        # What the user asked for first (targets and currents), the figures at the
+        # class's present values last: if the allowance runs out mid-run, it is
+        # spent on the answers. The rows keep the plan's order.
+        stopped = False
+        for done, index in enumerate(run_order(items)):
+            item = items[index]
+            if progress is not None and not stopped:
+                # A progress that answers False is the user's Cancel: nothing more is asked.
+                label = f"{item.netclass} {item.layer or ''}".strip()
+                stopped = progress(done, len(items), label) is False
             computation = item.computation
             if computation is None:
-                rows.append(self._problem_row(item))
+                rows[index] = self._problem_row(item)
+            elif stopped and api.cached(computation) is None:
+                rows[index] = self._skipped_row(item, "Not computed: the run was cancelled.")
             elif cached_only and api.cached(computation) is None:
-                rows.append(self._skipped_row(item, skip_reason))
+                rows[index] = self._skipped_row(item, skip_reason)
             elif computation.kind == SOLVE:
-                rows.append(self._target_row(item, run_target(api, computation)))
+                rows[index] = self._target_row(item, run_target(api, computation))
             else:
-                rows.append(self._figure_row(item, read_figure(api.run(computation))))
-        if progress is not None:
+                rows[index] = self._figure_row(item, read_figure(api.run(computation)))
+        if progress is not None and not stopped:
             progress(len(items), len(items), "")
         self.results = tuple(rows)
         self.results_stale = False
+        self.stale_reason = ""
         seen = []
         for row in rows:
             if row.refusal is not None and row.refusal.message not in seen:
@@ -563,7 +670,7 @@ class DialogState:
             return ResultRow(**base, status=REFUSED, note=figure.refusal.message,
                              refusal=figure.refusal)
         provenance = figure.provenance
-        notes = list(figure.errors) + list(figure.warnings)
+        notes = list(figure.errors) + list(figure.warnings) + ([item.note] if item.note else [])
         row = dict(
             formula=_formula(c.slug, provenance),
             range=_range_text(figure.outside, provenance, c),
@@ -609,7 +716,8 @@ class DialogState:
             achieved=_ohm(result.achieved) if result.achieved is not None else "",
             achieved_value=result.achieved,
         )
-        warnings = "; ".join(str(w) for w in result.warnings)
+        notes = (*result.warnings, *([item.note] if item.note else []))
+        warnings = "; ".join(str(w) for w in notes)
         if not result.reached:
             nearest = _ohm(result.achieved) if result.achieved is not None else "?"
             note = (
@@ -634,7 +742,7 @@ class DialogState:
             under = (f"{name}a {_num(inputs.get('planeCopperWeight'))} oz plane, "
                      f"{_mm(distance)} from the trace")
         elif self.model.plane_source == PLANES_FROM_ADJACENCY:
-            under = "no plane credited until the planes are chosen on the Layer model tab"
+            under = "no plane credited until the planes are chosen in the Layer model step"
         else:
             under = "no plane"
         board = f"{_num(inputs.get('boardThickness'))} mm thick; {under}"
@@ -823,6 +931,9 @@ class DialogState:
         for nc in fresh:
             if nc.name not in self.forms:
                 self.forms[nc.name] = ClassForm(nc.name, layer=(self.trace_layers() or [None])[0])
+        if self.results:  # the cards' "Class now" and Z0 are the old values'
+            self.results_stale = True
+            self.stale_reason = STALE_CLASSES
 
     # ── Options kept between runs ────────────────────────────────────────────
 
@@ -832,6 +943,9 @@ class DialogState:
         grid, error = self.grid()
         if error is None:
             options["grid"] = grid
+        rise, error = self.temp_rise()
+        if error is None:
+            options["temp_rise_c"] = rise
         return options
 
 
@@ -842,24 +956,32 @@ def figure_label(item: PlannedItem) -> str:
     c = item.computation
     target = _num(c.target_value) if c is not None and c.target_value is not None else None
     if item.figure == FIGURE_IMPEDANCE:
-        label = "Z₀ at the class width"
-        if c is not None and c.slug == COPLANAR:
-            label += f" (grounded CPW, gap {_mm(c.input_dict['gapWidth'])})"
-        elif c is not None and c.slug == COVERED_MICROSTRIP:
-            label += " (under solder mask)"
-        return label
+        return "Z₀ at the class width" + _structure_suffix(c)
     if item.figure == FIGURE_WIDTH_FOR_TARGET:
-        return f"Width for {target} Ω" if target else "Width for the target"
+        label = f"Width for {target} Ω" if target else "Width for the target"
+        return label + _structure_suffix(c)
     if item.figure == FIGURE_DIFF_IMPEDANCE:
         return "Zdiff at the class width and gap"
     if item.figure == FIGURE_GAP_FOR_TARGET:
         return f"Gap for {target} Ω differential" if target else "Gap for the target"
     if item.figure == FIGURE_CURRENT:
         amps = c.input_dict.get("current") if c is not None else None
-        return f"Width for {_num(amps)} A" if amps is not None else "Width for the current"
+        rise = c.input_dict.get("tempRise") if c is not None else None
+        label = f"Width for {_num(amps)} A" if amps is not None else "Width for the current"
+        return label + (f" at a {_num(rise)} °C rise" if rise is not None else "")
     if item.figure == FIGURE_VIA:
         return "Via Z, C, L and current"
     return item.figure
+
+
+def _structure_suffix(c: Computation | None) -> str:
+    """What a single-ended figure was computed as, where it is not plain microstrip
+    or stripline: a solve's card said only "Width for 50 Ω" (review 2026-12-05)."""
+    if c is not None and c.slug == COPLANAR:
+        return f" (grounded CPW, gap {_mm(c.input_dict['gapWidth'])})"
+    if c is not None and c.slug == COVERED_MICROSTRIP:
+        return " (under solder mask)"
+    return ""
 
 
 def _formula(slug: str, provenance: dict | None) -> str:

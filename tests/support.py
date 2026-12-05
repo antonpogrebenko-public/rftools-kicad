@@ -737,3 +737,9 @@ class FakeServices:
         usage = save_key(key, lambda k: self.client, path=self.settings.path)
         self.settings = load_settings(self.settings.path, environ={})
         return usage
+
+    def forget_key(self):
+        from rftools_kicad.settings import forget_key, load_settings
+
+        forget_key(self.settings.path)
+        self.settings = load_settings(self.settings.path, environ={})

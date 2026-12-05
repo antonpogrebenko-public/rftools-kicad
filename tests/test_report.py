@@ -92,6 +92,22 @@ def make_report(tmp_path, services, model=None, classes=CLASSES):
     return path.read_text(encoding="utf-8")
 
 
+@pytest.fixture(autouse=True)
+def report_may_spend(monkeypatch, request):
+    """These tests are about what a spending report shows; the default spends nothing."""
+    if "spends_no_calls_by_default" not in request.node.name:
+        monkeypatch.setenv(R.RUN_ENV, "1")
+
+
+def test_the_report_spends_no_calls_by_default(tmp_path, monkeypatch):
+    """It ran every class on every layer on each click (review 2026-12-05)."""
+    monkeypatch.delenv(R.RUN_ENV, raising=False)
+    services = services_for(tmp_path)
+    page = make_report(tmp_path, services)
+    assert services.client.calls == [("usage", {})]
+    assert "spends no API calls by itself" in page and R.RUN_ENV in page
+
+
 def test_the_report_renders_model_plan_results_and_provenance_with_no_write_control(tmp_path):
     services = services_for(tmp_path)
     page = make_report(tmp_path, services)
@@ -99,7 +115,7 @@ def test_the_report_renders_model_plan_results_and_provenance_with_no_write_cont
     assert not CONTROLS & set(tags.tags), CONTROLS & set(tags.tags)
     assert not [a for a in tags.attrs if a.startswith("on")]  # no event handlers
     text = " ".join(tags.text)
-    for gone in ("Apply to net classes", "Restore"):
+    for gone in ("Write to net classes", "Restore"):
         assert gone not in text
     assert "Nothing was written to the board or the project." in text
 
@@ -176,7 +192,7 @@ def test_a_refusal_is_shown_beside_what_was_computed(tmp_path):
     client._calculate = calculate
     page = make_report(tmp_path, services_for(tmp_path, client=client))
     text = " ".join(parse(page).text)
-    assert "Refusals" in text and "used up" in text and "2026-10-01T00:00:00Z" in text
+    assert "Refusals" in text and "used up" in text and "2026-10-01" in text
     assert text.count("50.00 Ω") == 2  # the two computed before the 402
 
 
@@ -216,7 +232,7 @@ def test_a_current_shows_both_widths_each_with_its_method(tmp_path):
     page = R.render(state)
     assert not CONTROLS & set(parse(page).tags)
     text = " ".join(parse(page).text)
-    assert "Width for 2 A" in text
+    assert "Width for 2 A at a 10 °C rise" in text
     # The card shows the value large and its method beneath (site-design 5.2).
     assert "0.5423 mm" in text and "rftools thermal model (board-specific)" in text
     assert "rftools thermal model (board-specific): 0.5423 mm for this board" in text

@@ -50,7 +50,7 @@
       "layer": "F.Cu",
       "calculator": "microstrip-impedance",
       "forwardInputs": {
-        "traceWidth": 2.781,
+        "traceWidth": 2.797,
         "substrateHeight": 1.51,
         "dielectricConstant": 4.5,
         "copperThickness": 35,
@@ -63,15 +63,15 @@
           "value": 50
         },
         "grid": 0.001,
-        "unrounded": 2.7807205259490893,
-        "value": 2.781
+        "unrounded": 2.7969650732216578,
+        "value": 2.797
       },
       "outputs": {
-        "impedance": 49.99705984469245,
-        "effectiveDielectric": 3.3944336801230706,
-        "propagationDelay": 6.145581196647901,
-        "guidedWavelength": 67.79939168226058,
-        "quarterWavelength": 16.949847920565144
+        "impedance": 49.99963252621717,
+        "effectiveDielectric": 3.3628999493305844,
+        "propagationDelay": 6.116968871201966,
+        "guidedWavelength": 68.11652559297607,
+        "quarterWavelength": 17.02913139824402
       }
     },
     {
@@ -211,9 +211,9 @@
         "frequency": 2.4
       },
       "outputs": {
-        "impedance": 56.20361778856675,
-        "centredImpedance": 61.3819978057715,
-        "offsetPenalty": -8.436317165157247,
+        "impedance": 57.30738904125468,
+        "centredImpedance": 63.23521444260722,
+        "offsetPenalty": -9.374247329757509,
         "propagationDelay": 7.042716328236941,
         "planeSpacing": 0.6575,
         "asymmetryRatio": 2.3684210526315788,

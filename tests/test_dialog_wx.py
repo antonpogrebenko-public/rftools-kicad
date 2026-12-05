@@ -88,6 +88,9 @@ def test_the_class_page_has_a_row_per_class_and_the_budget_follows_the_form(dial
     assert len(choices) == 4 and choices[0].GetStringSelection() == "F.Cu"
     dialog.on_form("HighSpeed", selected=True, impedance_target="50")
     assert dialog.budget_text.GetLabel() == dialog.state.budget_line()
+    assert "at most 1 API call" in dialog.budget_text.GetLabel()  # the target: its solve only
+    assert not dialog._class_boxes["HighSpeed"]["single_ended"].GetValue()
+    dialog.on_form("HighSpeed", single_ended=True)
     assert "at most 2 API calls" in dialog.budget_text.GetLabel()
     dialog.on_form("HighSpeed", current="x")
     assert "HighSpeed: the current must be a number" in dialog.form_errors.GetLabel()
@@ -95,7 +98,7 @@ def test_the_class_page_has_a_row_per_class_and_the_budget_follows_the_form(dial
 
 def test_results_fill_the_table_and_enable_apply(dialog):
     assert not dialog.apply_button.IsEnabled()
-    dialog.state.set_form("HighSpeed", selected=True, impedance_target="50")
+    dialog.state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="50")
     dialog.state.run()
     dialog._fill_results()
     dialog._refresh()
@@ -105,7 +108,7 @@ def test_results_fill_the_table_and_enable_apply(dialog):
 
 
 def test_the_preview_lists_three_fields_per_class(dialog):
-    dialog.state.set_form("HighSpeed", selected=True, impedance_target="50")
+    dialog.state.set_form("HighSpeed", selected=True, single_ended=True, impedance_target="50")
     dialog.state.run()
     preview, reason = dialog.state.preview()
     assert reason is None

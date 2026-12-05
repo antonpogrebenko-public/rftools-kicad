@@ -107,7 +107,7 @@ def test_quota_stops_the_run_and_keeps_what_was_computed(model, cache):
     assert refusal.upgrade_url == "https://rftools.io/pricing"
     assert refusal.overage_url == "https://rftools.io/dashboard/#overage"
     assert (refusal.limit, refusal.used, refusal.status) == (5, 5, 402)
-    assert "reset at 2026-10-01T00:00:00Z" in refusal.message
+    assert "reset on 2026-10-01" in refusal.message
     assert third.refusal is refusal
     assert len(client.metered) == 2  # nothing sent after the refusal
     assert api.run(a).cached  # a cached result is still answered

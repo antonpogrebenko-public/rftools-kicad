@@ -12,7 +12,7 @@ write control. When wx imports but cannot open a window (no display), the
 report is used too.
 
 Layout: three tabs — 1 Layer model, 2 Net classes, 3 Results — above the key,
-the run budget and the buttons (Run, Apply to net classes…, Restore…, Close).
+the run budget and the buttons (Run, Write to net classes…, Restore…, Close).
 On a KiCad that cannot take a net-class write (10.0.6 and earlier), the write
 buttons become "Values for Board Setup…" and "Previous values…": they show
 the same preview with Board Setup's column names, the reason, and Copy values
@@ -26,11 +26,11 @@ import wx
 import wx.lib.scrolledpanel as scrolled
 
 from rftools_kicad import netclasses as N
-from rftools_kicad.dialog_logic import COLUMNS, MANUAL, OK, DialogState
+from rftools_kicad.dialog_logic import COLUMNS, MANUAL, OK, STALE_LAYERS, DialogState
 
 TITLE = "rftools.io board calculations"
 
-APPLY_LABEL = "Apply to net classes…"
+APPLY_LABEL = "Write to net classes…"  # the web window's name for it
 RESTORE_LABEL = "Restore previous values…"
 MANUAL_APPLY_LABEL = "Values for Board Setup…"
 MANUAL_RESTORE_LABEL = "Previous values…"
@@ -189,7 +189,17 @@ class MainDialog(wx.Dialog):
         grid_text = wx.TextCtrl(page, value=state.grid_text, size=self.FromDIP(wx.Size(70, -1)))
         grid_text.Bind(wx.EVT_TEXT, self.on_grid)
         options.Add(grid_text, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, gap)
-        options.Add(wx.StaticText(page, label="mm"), 0, wx.ALIGN_CENTER_VERTICAL)
+        options.Add(wx.StaticText(page, label="mm"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT,
+                    self.FromDIP(24))
+        options.Add(wx.StaticText(page, label="Temperature rise"), 0,
+                    wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, gap)
+        rise_text = wx.TextCtrl(page, value=state.temp_rise_text,
+                                size=self.FromDIP(wx.Size(50, -1)))
+        rise_text.SetToolTip("How much a current may heat its trace: the widths for a current "
+                             "are computed for this rise.")
+        rise_text.Bind(wx.EVT_TEXT, self.on_rise)
+        options.Add(rise_text, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, gap)
+        options.Add(wx.StaticText(page, label="°C"), 0, wx.ALIGN_CENTER_VERTICAL)
         sizer.Add(options, 0, wx.ALL, gap)
 
         intro = wx.StaticText(page, label=(
@@ -208,6 +218,7 @@ class MainDialog(wx.Dialog):
         for head in heads:
             table.Add(_bold(wx.StaticText(page, label=head)), 0, wx.ALIGN_BOTTOM)
         layers = state.trace_layers()
+        self._class_boxes: dict = {}
         number = self.FromDIP(wx.Size(70, -1))
         for nc in state.netclasses:
             form = state.forms[nc.name]
@@ -216,6 +227,7 @@ class MainDialog(wx.Dialog):
             select.SetValue(form.selected)
             select.Bind(wx.EVT_CHECKBOX, lambda e, n=name: self.on_form(n, selected=e.IsChecked()))
             table.Add(select, 0, wx.ALIGN_CENTER_VERTICAL)
+            self._class_boxes[name] = {"selected": select}
 
             choice = wx.Choice(page, choices=layers or ["(no signal layer)"])
             if form.layer in layers:
@@ -236,6 +248,7 @@ class MainDialog(wx.Dialog):
             se.SetToolTip("Impedance at the class's current track width")
             se.Bind(wx.EVT_CHECKBOX, lambda e, n=name: self.on_form(n, single_ended=e.IsChecked()))
             table.Add(se, 0, wx.ALIGN_CENTER)
+            self._class_boxes[name]["single_ended"] = se
 
             for key in ("impedance_target", "diff_target", "cpw_gap", "current"):
                 text = wx.TextCtrl(page, value=getattr(form, key), size=number)
@@ -260,7 +273,12 @@ class MainDialog(wx.Dialog):
         page.Layout()
 
     def on_form(self, name: str, **values: Any) -> None:
-        self.state.set_form(name, **values)
+        form = self.state.set_form(name, **values)
+        # The class ticks itself when a value is typed in it, and its Z0 box follows
+        # the class (DialogState.set_form): show both without rebuilding the row.
+        for field, box in self._class_boxes.get(name, {}).items():
+            if box.GetValue() != getattr(form, field):
+                box.SetValue(getattr(form, field))
         self._refresh()
 
     def on_also(self, name: str, button: Any) -> None:
@@ -282,6 +300,10 @@ class MainDialog(wx.Dialog):
 
     def on_grid(self, event: Any) -> None:
         self.state.grid_text = event.GetString()
+        self._refresh()
+
+    def on_rise(self, event: Any) -> None:
+        self.state.temp_rise_text = event.GetString()
         self._refresh()
 
     # ── Page 3: the results ──────────────────────────────────────────────────
@@ -313,8 +335,7 @@ class MainDialog(wx.Dialog):
             if row.status != OK:
                 self.table.SetItemTextColour(index, WARN)
         self.stale.SetLabel(
-            "The layer model changed after this run: run again before applying widths."
-            if self.state.results_stale else ""
+            (self.state.stale_reason or STALE_LAYERS) if self.state.results_stale else ""
         )
         self.refusal_text.SetLabel("\n".join(self.state.refusals))
         self.refusal_text.Wrap(self.FromDIP(1100))
@@ -440,10 +461,10 @@ class MainDialog(wx.Dialog):
             return
         total = max(1, len(state.plan().items))
         progress = wx.ProgressDialog(TITLE, "Computing…", maximum=total, parent=self,
-                                     style=wx.PD_APP_MODAL | wx.PD_AUTO_HIDE)
+                                     style=wx.PD_APP_MODAL | wx.PD_AUTO_HIDE | wx.PD_CAN_ABORT)
         try:
-            summary = state.run(
-                lambda done, count, label: progress.Update(min(done, total), label or " ")
+            summary = state.run(  # Cancel answers False: the run asks nothing more
+                lambda done, count, label: progress.Update(min(done, total), label or " ")[0]
             )
         finally:
             progress.Destroy()
@@ -503,7 +524,7 @@ class PreviewDialog(wx.Dialog):
         if manual:
             title = "Previous net-class values" if restore else "Net-class values for Board Setup"
         else:
-            title = "Restore net classes" if restore else "Apply to net classes"
+            title = "Restore net classes" if restore else "Write to net classes"
         super().__init__(parent, title=title, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         gap = self.FromDIP(8)
         sizer = wx.BoxSizer(wx.VERTICAL)

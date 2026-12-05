@@ -136,14 +136,15 @@ class WxUi:
     def close(self) -> None:
         self.window.EndModal(wx.ID_CLOSE)
 
-    def progress(self, done: int, count: int, label: str) -> None:
-        # The run is synchronous, so its progress is the native dialog's, as before.
+    def progress(self, done: int, count: int, label: str) -> bool:
+        """The run's progress, the native dialog's as before; False once Cancel is pressed."""
         if self._progress is None:
             self._progress = wx.ProgressDialog(
                 webui.TITLE, "Computing…", maximum=max(1, count), parent=self.window,
-                style=wx.PD_APP_MODAL | wx.PD_AUTO_HIDE,
+                style=wx.PD_APP_MODAL | wx.PD_AUTO_HIDE | wx.PD_CAN_ABORT,
             )
-        self._progress.Update(min(done, max(1, count)), label or " ")
+        keep_going, _ = self._progress.Update(min(done, max(1, count)), label or " ")
+        return bool(keep_going)
 
     def progress_done(self) -> None:
         """After the run, finished or failed: the progress dialog never outlives it."""

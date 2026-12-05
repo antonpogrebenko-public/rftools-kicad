@@ -58,6 +58,7 @@ Every calculation is a call to the rftools.io API, which needs a key.
 
 1. In the plugin's dialog, click **Get a free key**. It opens `https://rftools.io/dashboard/?newKey=1&client=kicad-plugin`. Sign in or create a free account, and a key labelled for the KiCad plugin is created.
 2. Paste the key into the dialog and click **Save key**. The plugin first checks the key with a usage request, which costs nothing, and saves it only if rftools.io accepts it.
+3. The header shows the key's public id (`rfc_` and 8 characters) beside the tier, and the calls left. Click it to open the key panel again: to change the key, check the allowance, or **Forget key** to remove it from this computer. A key saved earlier stays saved when the plugin is reinstalled.
 
 The key is kept in a settings file that only you can read:
 
@@ -75,28 +76,29 @@ The window has three steps, in rftools.io's design. Where KiCad's Python cannot 
 
 ![The layer model: the board's stackup drawn as a cross-section beside the copper layers and their plane switches](docs/images/kicad-plugin-layers-dark.png)
 
-1. **Layer model.** Review the structure the plugin proposes for each copper layer: microstrip on the outer layers, stripline between planes on the inner layers, with the heights and εr it read. Where two or more dielectric plies lie between a trace and its plane, it adds their heights and takes their thickness-weighted εr, and says so. KiCad does not say which copper layers are planes, so at first every copper layer is treated as a plane for its neighbours. Switch off the signal layers' plane switches to set the planes yourself. Until you do, the board-specific width for a current credits no plane. The model is worked out again at once. Nothing is computed until you run.
+1. **Layer model.** Review the structure the plugin proposes for each copper layer: microstrip on the outer layers, stripline between planes on the inner layers, with the heights and εr it read. Where two or more dielectric plies lie between a trace and its plane, it adds their heights and takes their thickness-weighted εr, and says so. A switch that is on means the layer is a solid reference plane with no traces of its own. KiCad does not say which copper layers are planes, so at first every layer is computed as a signal layer against its neighbours, and the board-specific width for a current credits no plane. To choose the planes, leave on only the layers that are planes: the others are then computed against them. On a two-layer board, leave both on unless one side is a solid pour; switching both off leaves nothing to compute against. Switching a layer back returns to the proposal, and a layer that cannot be computed says why. The model is worked out again at once. Nothing is computed until you run.
 2. **Net classes.** Tick the classes to compute. For each class you can enter:
    - a single-ended target (Ω);
    - a differential target (Ω);
    - a coplanar gap (mm);
    - a current (A), for the board-specific and IPC-2152 Fig. 5-1 widths;
    - the layer it is routed on, plus any other layers to compute it on;
-   - whether to check its via.
+   - whether to check its via;
+   - **Z₀**: the impedance at the class's present track width, a call of its own per layer. It is on for a class with nothing else asked, and turns off when you enter a target, a current or a via check, unless you set it yourself.
 
-   A net class covers the whole board, but an impedance width depends on the layer. The width written to a class is the one for the layer it is routed on. You can also compute outer layers under their solder mask and set the manufacturing grid (0.001 mm by default).
+   Typing a value into a class ticks it. A net class covers the whole board, but an impedance width depends on the layer. The width written to a class is the one for the layer it is routed on. You can also compute outer layers under their solder mask, set the manufacturing grid (0.001 mm by default) and the **temperature rise** a current may cause (10 °C by default, 1 to 100 °C). Every width for a current names the rise it was computed for. The grid and the rise are kept for next time.
 3. **Results.** After you click **Run**, each figure shows:
    - the class's current value;
    - the suggested value (a width or gap on the grid, or the width for a current, with its method named; the row's note gives both widths for a current, the board it was computed for and why the suggested one was chosen);
    - the value the API computed at it;
    - the formula reference;
-   - whether the inputs are inside the calculator's range, and the bound crossed if not;
+   - whether the inputs are inside the calculator's range (an "out of range" badge, with the bound crossed in the line below);
    - the engine version;
    - whether the result came from the cache.
 
    A target that cannot be reached within the calculator's range is marked unreachable, with the nearest value found.
 
-If rftools.io refuses a call, the dialog says why and what to do. Results computed before the refusal stay on screen.
+If rftools.io refuses a call, the dialog says why and what to do, above the results. Results computed before the refusal stay on screen. **Cancel** on the progress window stops a run: nothing more is asked, and what was computed stays. After a write or a restore, the results are marked as the old values until you run again.
 
 | Refusal | The dialog shows |
 |---|---|
@@ -110,14 +112,14 @@ If rftools.io refuses a call, the dialog says why and what to do. Results comput
 
 Each figure is one API call:
 
-- each impedance at a class's current width;
-- each width or gap for a target (one solve call, not a search);
+- each impedance at a class's present width (the Z₀ box);
+- each width or gap for a target (one solve call, not a search, which does not depend on the class's present width, so writing the result does not make it a new call);
 - each current's widths (one call returns both);
 - each via check.
 
 The same figure asked for twice, such as the two outer layers of a symmetric board, is sent once. Results are kept for seven days in a local cache (`~/Library/Caches/rftools-kicad/`, `~/.cache/rftools-kicad/` or `%LOCALAPPDATA%\rftools-kicad\`), so running the same thing again costs nothing. Checking the allowance costs nothing either.
 
-Before each run, the dialog states the most calls the run will use and how many remain this month. The free tier has **5 calls a month**. For example, a four-layer board needs 12 calls for a first run with a 50 Ω class and a 90 Ω pair on two layers each, plus a current and a via check for each. See [rftools.io/pricing](https://rftools.io/pricing) for more calls.
+Before each run, the dialog states the most calls the run will use and how many remain this month. A run asks for targets and currents first, so if the allowance runs out midway it was spent on the answers. The free tier has **5 calls a month**. For example, a four-layer board needs 8 calls for a first run with a 50 Ω class and a 90 Ω pair on two layers each, plus a current and a via check for each; ticking Z₀ adds one call per layer. See [rftools.io/pricing](https://rftools.io/pricing) for more calls.
 
 ## What is sent to rftools.io
 
@@ -129,7 +131,7 @@ The plugin never sends the board file, net or net-class names, layer names, the 
 
 Nothing in the board or the project changes unless you ask:
 
-1. After a run, click **Apply to net classes…**. The preview lists, for each selected class, the current and proposed track width, differential-pair width and differential-pair gap.
+1. After a run, click **Write to net classes…**. The preview lists, for each selected class, the current and proposed track width, differential-pair width and differential-pair gap.
 2. Only those three fields can change, and only where a value differs. Click **Write to net classes** to confirm, or Cancel to change nothing.
 3. Before writing, the plugin records the previous values and counts the nets in each class it will write. It then reads the classes and the nets back:
    - If KiCad applied nothing, or put other values in the three fields, the plugin says the write was not applied.
@@ -137,7 +139,7 @@ Nothing in the board or the project changes unless you ask:
 
 The width proposed for a class is the width for its single-ended target on its routing layer. Without a target, it is the width for its current on its routing layer, rounded up to the grid, but only if the class is narrower than that:
 
-- **the rftools thermal model (board-specific) width**, when the board, the trace and the plane lie inside the range the model is validated for. The plugin sends the model the board's thickness, the distance from the trace's layer to its nearest reference plane (through the dielectric, as on the layer model tab) and that plane's copper weight. Until you choose the planes on the layer model tab, it credits no plane: KiCad does not say which layers are planes, and a signal layer is not solid copper;
+- **the rftools thermal model (board-specific) width**, when the board, the trace and the plane lie inside the range the model is validated for. The plugin sends the model the board's thickness, the distance from the trace's layer to its nearest reference plane (through the dielectric, as in the layer model step) and that plane's copper weight. Until you choose the planes in the layer model step, it credits no plane: KiCad does not say which layers are planes, and a signal layer is not solid copper;
 - **the IPC-2152 Fig. 5-1 width** otherwise: the chart IPC-2152 recommends when nothing else about the board is known, and the conservative width for any conductor.
 
 The gap proposed is the gap for its differential target, at the class's current pair width.
@@ -168,7 +170,7 @@ If wxPython cannot be loaded, the plugin opens a report in your browser instead.
 - the impedance of every net class's track width on every signal layer, with provenance;
 - any refusal.
 
-It spends calls only if the run fits your remaining allowance. Otherwise it shows cached results only. The report has no controls and cannot write to net classes. On Linux, install `python3-wxgtk4.0` for the full dialog.
+It spends no calls by itself: it shows cached results and says how many calls the rest would use. To let it compute within your allowance, set `RFTOOLS_REPORT_RUN=1` and run the action again. The report has no controls and cannot write to net classes. On Linux, install `python3-wxgtk4.0` for the full dialog.
 
 ## Troubleshooting
 

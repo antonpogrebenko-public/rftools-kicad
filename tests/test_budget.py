@@ -43,9 +43,46 @@ def reference_requests():
     return [
         ClassRequest(SE50, layers=("F.Cu", "B.Cu"), impedance_target=50,
                      current_a=2, via=True),
-        ClassRequest(USB, layers=("F.Cu", "B.Cu"), single_ended=False, diff_target=90,
-                     current_a=0.5, via=True),
+        ClassRequest(USB, layers=("F.Cu", "B.Cu"), single_ended=False, differential=True,
+                     diff_target=90, current_a=0.5, via=True),
     ]
+
+
+def test_a_target_alone_costs_its_solve_only():
+    """With the Z0 box off, a target is one call per layer, not two (review 2026-12-05)."""
+    plan = plan_run(reference_board(), [
+        ClassRequest(SE50, layers=("F.Cu",), single_ended=False, impedance_target=50),
+        ClassRequest(USB, layers=("F.Cu",), single_ended=False, diff_target=90),
+    ])
+    assert [(i.netclass, i.figure) for i in plan.items] == [
+        ("SE50", FIGURE_WIDTH_FOR_TARGET), ("USB", FIGURE_GAP_FOR_TARGET)]
+    assert plan.problems == ()
+
+
+def test_a_solve_does_not_depend_on_the_class_width():
+    """Writing the proposed width must not make the solve a new, uncached request."""
+    import dataclasses
+
+    from rftools_kicad.cache import cache_key
+
+    wider = dataclasses.replace(SE50, track_width_nm=293000)
+    keys = {
+        cache_key(plan_run(reference_board(), [ClassRequest(
+            nc, layers=("F.Cu",), single_ended=False, impedance_target=50,
+        )]).computations[0].payload())
+        for nc in (SE50, wider)
+    }
+    assert len(keys) == 1
+
+
+def test_a_run_spends_its_calls_on_targets_and_currents_first():
+    from rftools_kicad.budget import run_order
+
+    plan = plan_run(reference_board(), reference_requests())
+    figures = [plan.items[i].figure for i in run_order(plan.items)]
+    first = {FIGURE_WIDTH_FOR_TARGET, FIGURE_GAP_FOR_TARGET, FIGURE_CURRENT}
+    assert set(figures[:6]) == first
+    assert set(figures[-4:]) == {FIGURE_IMPEDANCE, FIGURE_DIFF_IMPEDANCE}
 
 
 def test_the_four_layer_reference_board_states_twelve_calls_and_the_remaining_allowance(tmp_path):
@@ -73,7 +110,7 @@ def test_the_four_layer_reference_board_states_twelve_calls_and_the_remaining_al
     assert budget.fits is True
     assert budget.text() == (
         "This run will use at most 12 API calls; 40 of 50 remain this month, "
-        "resetting 2026-10-01T00:00:00Z."
+        "resetting 2026-10-01."
     )
     # Before any calculation request: only the free usage read was made.
     assert client.calls == [("usage", {})]
