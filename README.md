@@ -252,6 +252,8 @@ Beside the monorepo, these checks must all pass before a release, since the plug
 - `python3.12 scripts/extract_calculators.py --check`
 - `python3 scripts/make_icons.py --check`
 
+The site shows a card offering the plugin on the calculators in `mapping.py`, read from `KICAD_PLUGIN_SLUGS` in the frontend's `src/lib/kicad-plugin.ts`. When you add or remove a slug here, change that list too: `src/lib/docs/__tests__/kicad-plugin-slugs.test.ts` compares the two whenever this repository is checked out beside the frontend.
+
 The screenshots in `docs/images/` come from `python3.12 scripts/export_demo_pages.py DIR`, which uses the site's own calculators. The monorepo's `scripts/kicad_plugin_screenshots.mjs` then photographs those pages.
 
 To release, set the version in `metadata.json` and `plugins/rftools_kicad/__init__.py`, commit, and push a `v<version>` tag. `.github/workflows/release.yml` then checks the versions and runs CI and the live golden cases. It builds the archive, creates the GitHub release, and publishes the PCM repository to GitHub Pages.
