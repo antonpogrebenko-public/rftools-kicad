@@ -869,3 +869,39 @@ def test_a_run_keeps_the_tier_its_usage_headers_lack(tmp_path):
     state.set_form("HighSpeed", selected=True)
     state.run()
     assert state.usage["tier"] == tier and state.usage["remaining"] == 9996
+
+
+def test_routed_on_starts_on_the_layer_the_class_is_routed_on(tmp_path):
+    """Z_In2 was computed on F.Cu, the first trace layer, though its track was on
+    In2.Cu (retest 2026-12-05)."""
+    from types import SimpleNamespace as NS
+
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    def track(net, layer, length):
+        return NS(net=NS(name=net), layer=layer, length=length,
+                  start=NS(x=0, y=0), end=NS(x=length, y=0))
+
+    class Board:
+        def get_nets(self, netclass_filter=None):
+            return [NS(name=n) for n in {"HighSpeed": ["CLK"], "Power": ["VBUS"]}.get(
+                netclass_filter, [])]
+
+        def get_tracks(self):
+            return [track("CLK", BoardLayer.BL_B_Cu, 30e6), track("CLK", BoardLayer.BL_F_Cu, 5e6),
+                    track("VBUS", BoardLayer.BL_In1_Cu, 50e6)]
+
+    state = state_for(tmp_path, layer_model(four_layer(roles=False)), board=Board())
+    assert state.forms["HighSpeed"].layer == "B.Cu"  # most of its length
+    assert state.forms["USB"].layer == "F.Cu"  # no tracks: the first trace layer
+    state.set_plane("In1.Cu", False)  # In1.Cu becomes a trace layer
+    assert state.forms["Power"].layer in state.trace_layers()
+
+
+def test_routed_on_falls_back_when_the_board_cannot_say(tmp_path):
+    class Board:
+        def get_nets(self, netclass_filter=None):
+            raise RuntimeError("older KiCad")
+
+    state = state_for(tmp_path, board=Board())
+    assert state.forms["HighSpeed"].layer == state.trace_layers()[0]

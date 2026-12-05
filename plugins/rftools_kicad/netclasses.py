@@ -671,6 +671,37 @@ def read_classes(project: Any) -> list:
     return out
 
 
+def routed_layers(board: Any, names: Iterable[str]) -> dict:
+    """``{net class: the copper layer most of its track length is on}``, read from
+    the board, for the classes that have tracks. "Routed on" started at the first
+    trace layer for every class, so a class routed on In2.Cu was computed on F.Cu
+    until the user noticed (retest 2026-12-05)."""
+    import math
+
+    from rftools_kicad.stackup import kicad_layer_name
+
+    class_of = {}
+    for name in names:
+        for net in board.get_nets(netclass_filter=name):
+            class_of.setdefault(net.name, name)
+    lengths: dict = {}
+    for track in board.get_tracks():
+        name = class_of.get(getattr(track.net, "name", None))
+        if name is None:
+            continue
+        length = getattr(track, "length", None)
+        length = length() if callable(length) else length
+        if not isinstance(length, (int, float)):
+            length = math.hypot(track.end.x - track.start.x, track.end.y - track.start.y)
+        key = (name, kicad_layer_name(track.layer))
+        lengths[key] = lengths.get(key, 0) + float(length)
+    best: dict = {}
+    for (name, layer), length in lengths.items():
+        if name not in best or length > lengths[(name, best[name])]:
+            best[name] = layer
+    return best
+
+
 def project_path(project: Any) -> str:
     """The key the history keeps a project's writes under."""
     path = getattr(project, "path", None) or ""

@@ -37,6 +37,7 @@ holds and tests without a display:
 """
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -98,6 +99,8 @@ MIN_TEMP_RISE_C, MAX_TEMP_RISE_C = 1.0, 100.0
 
 #: How net-class values reach KiCad (:meth:`DialogState.write_mode`).
 WRITE = "write"  # the plugin writes them, after a preview and a confirmation
+log = logging.getLogger(__name__)
+
 MANUAL = "manual"  # this KiCad cannot take a write: the user enters them in Board Setup
 
 _UNREAD = object()
@@ -241,8 +244,11 @@ class DialogState:
         self.solder_mask_cover = bool(getattr(options, "solder_mask_cover", False))
         self.grid_text = _num(services.grid or DEFAULT_GRID_MM)
         self.temp_rise_text = _num(getattr(options, "temp_rise_c", 10.0))
-        first = self.trace_layers()[0] if self.trace_layers() else None
-        self.forms: dict = {nc.name: ClassForm(nc.name, layer=first) for nc in self.netclasses}
+        #: Where each class's tracks mostly are on the board: "Routed on" starts there.
+        self.routed_layers = _routed_layers(services, [nc.name for nc in self.netclasses])
+        self.forms: dict = {
+            nc.name: ClassForm(nc.name, layer=self._start_layer(nc.name)) for nc in self.netclasses
+        }
         self.usage: dict | None = None
         self.usage_refusal: Refusal | None = None
         self.results: tuple = ()
@@ -257,6 +263,13 @@ class DialogState:
 
     def trace_layers(self) -> list:
         return [s.layer for s in self.model.structures]
+
+    def _start_layer(self, name: str) -> str | None:
+        """The layer a class's "Routed on" starts at: where its tracks are, when that
+        layer is computed, else the first layer that is."""
+        trace = self.trace_layers()
+        routed = self.routed_layers.get(name)
+        return routed if routed in trace else (trace[0] if trace else None)
 
     def plane_source_text(self) -> str:
         text = PLANE_SOURCE_TEXT.get(self.model.plane_source, "")
@@ -309,7 +322,7 @@ class DialogState:
         self.model = model
         trace = self.trace_layers()
         for name, form in self.forms.items():
-            layer = form.layer if form.layer in trace else (trace[0] if trace else None)
+            layer = form.layer if form.layer in trace else self._start_layer(name)
             extra = tuple(x for x in form.extra_layers if x in trace and x != layer)
             self.forms[name] = replace(form, layer=layer, extra_layers=extra)
         if self.results:
@@ -933,7 +946,7 @@ class DialogState:
         self.netclasses = fresh
         for nc in fresh:
             if nc.name not in self.forms:
-                self.forms[nc.name] = ClassForm(nc.name, layer=(self.trace_layers() or [None])[0])
+                self.forms[nc.name] = ClassForm(nc.name, layer=self._start_layer(nc.name))
         if self.results:  # the cards' "Class now" and Z0 are the old values'
             self.results_stale = True
             self.stale_reason = STALE_CLASSES
@@ -950,6 +963,19 @@ class DialogState:
         if error is None:
             options["temp_rise_c"] = rise
         return options
+
+
+def _routed_layers(services: Any, names: list) -> dict:
+    """:func:`netclasses.routed_layers` for the board, or nothing when it cannot be read
+    (a board with no tracks, an older KiCad, the tests' fakes)."""
+    board = getattr(services, "board", None)
+    if board is None:
+        return {}
+    try:
+        return N.routed_layers(board, names)
+    except Exception as exc:  # best effort: "Routed on" falls back to the first layer
+        log.info("Could not read where the net classes are routed (%s).", type(exc).__name__)
+        return {}
 
 
 # ── Text ─────────────────────────────────────────────────────────────────────

@@ -82,7 +82,7 @@ The window has three steps, in rftools.io's design. Where KiCad's Python cannot 
    - a differential target (Ω);
    - a coplanar gap (mm);
    - a current (A), for the board-specific and IPC-2152 Fig. 5-1 widths;
-   - the layer it is routed on, plus any other layers to compute it on;
+   - the layer it is routed on (it starts on the layer most of the class's tracks are on, or the first computed layer for a class with no tracks), plus any other layers to compute it on;
    - whether to check its via;
    - **Z₀**: the impedance at the class's present track width, a call of its own per layer. It is on for a class with nothing else asked, and turns off when you enter a target, a current or a via check, unless you set it yourself.
 
