@@ -173,3 +173,31 @@ def test_without_a_display_present_falls_back_to_the_report(monkeypatch, tmp_pat
     monkeypatch.setattr(report, "present", lambda *args: shown.append(args) or 0)
     assert DLG.present("model", ["classes"], "services") == 0
     assert shown == [("model", ["classes"], "services")]
+
+
+def test_the_check_board_page_runs_one_check_and_lists_findings(app, tmp_path):
+    """openspec kicad-board-check, D3: the native window's Check board page."""
+    from tests.support import FakeClient
+    from tests.test_checks import _failing_current, board_with_problems
+
+    project = FakeProject(FakeKiCad(sample_classes(), version=FIXED_KICAD))
+    classes = [NetClassValues.from_kipy(nc) for nc in project.get_net_classes()]
+    board = board_with_problems()
+    board.nets = {"Power": ["PWR"], "HighSpeed": ["RF1"], "Default": ["CLK"]}
+    services = FakeServices(tmp_path, project=project, board=board,
+                            client=FakeClient(board_check=_failing_current))
+    state = DialogState(layer_model(four_layer()), classes, services)
+    window = DLG.MainDialog(None, state)
+    try:
+        assert window.book.GetPageText(DLG.CHECK_PAGE) == "2  Check board"
+        assert [c for c in services.client.calls if c[0] == "board_check"] == []
+        state.set_form("Power", current="2")
+        window.on_board_check(None)
+        assert len([c for c in services.client.calls if c[0] == "board_check"]) == 1
+        assert window.findings.GetItemCount() == len(state.check_findings) >= 1
+        assert window.findings.GetItemText(0, 0) == "fail"
+        window.findings.Select(0)
+        window.on_show(None)
+        assert board.selected
+    finally:
+        window.Destroy()

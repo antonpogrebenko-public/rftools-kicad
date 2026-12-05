@@ -69,6 +69,7 @@ class Target:
     items: tuple = ()  # KiCad items, for Show on board
     present_mm: float | None = None  # the class's value a fix would change
     note: str = ""
+    length_mm: float | None = None  # a crosstalk run's side-by-side length
 
 
 @dataclass(frozen=True)
@@ -279,7 +280,8 @@ def build(
                 "riseNs": min(rise.get(run.classes[0], DEFAULT_RISE_NS),
                               rise.get(run.classes[1], DEFAULT_RISE_NS)),
             }, Target("crosstalk", run.classes[0], other=run.classes[1], nets=run.nets,
-                      layer=run.layer, items=run.items, present_mm=run.spacing_nm / NM_PER_MM))
+                      layer=run.layer, items=run.items, present_mm=run.spacing_nm / NM_PER_MM,
+                      length_mm=run.length_nm / NM_PER_MM))
         if any(not s.outer for s in model.structures):
             notes.append("Crosstalk on inner layers is not checked: the calculator models "
                          "outer-layer tracks only.")
@@ -387,8 +389,9 @@ def _finding(r: Mapping, t: Target) -> Finding:
         notes = notes + ("Taken as the supply voltage against every neighbour.",)
     elif kind == "crosstalk":
         title = (f"{t.netclass} and {t.other} ({' / '.join(t.nets)}) run "
-                 f"{_q(_run_length(r), 'mm')} side by side {_mm(t.present_mm)} apart on "
-                 f"{t.layer}: {_q(fv, 'dB')} (limit {_q(lv, 'dB')})")
+                 f"{_q(t.length_mm or _run_length(r), 'mm')} side by side "
+                 f"{_mm(t.present_mm)} apart on {t.layer}: {_q(fv, 'dB')} "
+                 f"(limit {_q(lv, 'dB')})")
         if fix.get("value") is not None:
             fix_text = f"Space them {_mm(fix['value'])} apart (re-route)."
     elif kind == "via-stub":

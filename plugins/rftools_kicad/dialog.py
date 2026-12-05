@@ -35,6 +35,10 @@ RESTORE_LABEL = "Restore previous values…"
 MANUAL_APPLY_LABEL = "Values for Board Setup…"
 MANUAL_RESTORE_LABEL = "Previous values…"
 COPY_LABEL = "Copy values"
+CHECK_PAGE, RESULTS_PAGE = 1, 3
+#: The board check's findings list (openspec kicad-board-check, D3).
+CHECK_COLUMNS = (("Verdict", 90), ("Check", 130), ("Finding", 560), ("Fix", 360))
+CHECK_ANSWERS = (("voltage", "Supply V"), ("rise_ns", "Rise ns"))
 
 #: Result columns' widths, in DIPs: COLUMNS then the note.
 COLUMN_WIDTHS = (110, 70, 190, 110, 150, 90, 220, 170, 130, 60, 320)
@@ -84,13 +88,16 @@ class MainDialog(wx.Dialog):
         self.state = state
         self.book = wx.Notebook(self)
         self.layers_page = scrolled.ScrolledPanel(self.book)
+        self.check_page = scrolled.ScrolledPanel(self.book)
         self.classes_page = scrolled.ScrolledPanel(self.book)
         self.results_page = wx.Panel(self.book)
         self.book.AddPage(self.layers_page, "1  Layer model")
-        self.book.AddPage(self.classes_page, "2  Net classes")
-        self.book.AddPage(self.results_page, "3  Results")
+        self.book.AddPage(self.check_page, "2  Check board")
+        self.book.AddPage(self.classes_page, "3  Net classes")
+        self.book.AddPage(self.results_page, "4  Results")
 
         self._build_layers()
+        self._build_check()
         self._build_classes()
         self._build_results()
         bottom = self._build_bottom()
@@ -104,6 +111,113 @@ class MainDialog(wx.Dialog):
         self._refresh()
         if state.has_key:
             wx.CallAfter(self.on_check_allowance, None)
+
+    # ── Page 2: the board check (openspec kicad-board-check) ─────────────────
+
+    def _build_check(self) -> None:
+        page = self.check_page
+        gap = self.FromDIP(4)
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        intro = wx.StaticText(page, label=(
+            "One press checks every net class against rftools.io's calculators: impedance "
+            "against its target, current capacity, voltage drop, clearance for the voltage, "
+            "crosstalk between neighbouring tracks and via stubs. Targets and currents come from "
+            "the Net classes page; add a supply voltage for power classes and a rise time for "
+            "fast ones (empty: 1 ns). Findings come worst first."
+        ))
+        intro.Wrap(self.FromDIP(1100))
+        sizer.Add(intro, 0, wx.ALL, gap)
+        grid = wx.FlexGridSizer(cols=1 + len(CHECK_ANSWERS), vgap=gap, hgap=self.FromDIP(12))
+        grid.Add(_bold(wx.StaticText(page, label="Net class")))
+        for _, head in CHECK_ANSWERS:
+            grid.Add(_bold(wx.StaticText(page, label=head)))
+        for nc in self.state.netclasses:
+            grid.Add(wx.StaticText(page, label=nc.name), 0, wx.ALIGN_CENTER_VERTICAL)
+            form = self.state.forms[nc.name]
+            for field, head in CHECK_ANSWERS:
+                text = wx.TextCtrl(page, value=getattr(form, field), size=self.FromDIP((80, -1)))
+                text.SetName(f"{nc.name}: {head}")
+                text.Bind(wx.EVT_TEXT,
+                          lambda event, n=nc.name, f=field: self.on_answer(n, f, event))
+                grid.Add(text)
+        sizer.Add(grid, 0, wx.ALL, gap)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        self.check_cost = wx.StaticText(page, label="")
+        row.Add(self.check_cost, 1, wx.ALIGN_CENTER_VERTICAL)
+        check = wx.Button(page, label="Check board")
+        check.Bind(wx.EVT_BUTTON, self.on_board_check)
+        row.Add(check, 0)
+        sizer.Add(row, 0, wx.EXPAND | wx.ALL, gap)
+        self.check_status = wx.StaticText(page, label="")
+        sizer.Add(self.check_status, 0, wx.ALL, gap)
+        self.findings = wx.ListCtrl(page, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.LC_HRULES)
+        for index, (head, width) in enumerate(CHECK_COLUMNS):
+            self.findings.InsertColumn(index, head, width=self.FromDIP(width))
+        self.findings.SetMinSize(self.FromDIP(wx.Size(-1, 300)))
+        sizer.Add(self.findings, 1, wx.EXPAND | wx.ALL, gap)
+        buttons = wx.BoxSizer(wx.HORIZONTAL)
+        self.show_button = wx.Button(page, label="Show on board")
+        self.show_button.Bind(wx.EVT_BUTTON, self.on_show)
+        self.fix_button = wx.Button(page, label="Write to class…")
+        self.fix_button.Bind(wx.EVT_BUTTON, self.on_fix)
+        buttons.Add(self.show_button, 0, wx.RIGHT, gap)
+        buttons.Add(self.fix_button, 0)
+        sizer.Add(buttons, 0, wx.ALL, gap)
+        page.SetSizer(sizer)
+        page.SetupScrolling(scroll_x=False)
+        self._fill_check()
+
+    def _fill_check(self) -> None:
+        state = self.state
+        self.check_cost.SetLabel(state.check_cost_line())
+        status = state.check_message
+        if state.check_stale and state.check_findings:
+            status = (f"The board changed since this check ({state.check_date}): check it "
+                      "again before acting on it.")
+        elif state.check_date and not status:
+            status = f"Last checked {state.check_date}."
+        self.check_status.SetLabel(status)
+        self.check_status.SetForegroundColour(
+            WARN if state.check_refusal is not None or state.check_stale else wx.NullColour)
+        self.findings.DeleteAllItems()
+        self._finding_ids = []
+        for finding in state.check_findings:
+            index = self.findings.InsertItem(self.findings.GetItemCount(),
+                                             finding.verdict.replace("-", " "))
+            self.findings.SetItem(index, 1, finding.kind.replace("-", " "))
+            self.findings.SetItem(index, 2, finding.title)
+            self.findings.SetItem(index, 3, finding.fix)
+            if finding.verdict in ("fail", "near"):
+                self.findings.SetItemTextColour(index, WARN)
+            self._finding_ids.append(finding.id)
+        self.check_page.Layout()
+
+    def _selected_finding(self) -> str | None:
+        index = self.findings.GetFirstSelected()
+        return self._finding_ids[index] if 0 <= index < len(self._finding_ids) else None
+
+    def on_answer(self, name: str, field: str, event: Any) -> None:
+        self.state.set_answer(name, **{field: event.GetString()})
+
+    def on_board_check(self, event: Any) -> None:
+        with wx.BusyCursor():
+            self.state.run_board_check()
+        self._fill_check()
+        self._refresh()
+
+    def on_show(self, event: Any) -> None:
+        finding = self._selected_finding()
+        if finding is None:
+            wx.MessageBox("Select a finding first.", TITLE, wx.OK | wx.ICON_INFORMATION, self)
+            return
+        self.check_status.SetLabel(self.state.show_on_board(finding))
+
+    def on_fix(self, event: Any) -> None:
+        finding = self._selected_finding()
+        if finding is None:
+            wx.MessageBox("Select a finding first.", TITLE, wx.OK | wx.ICON_INFORMATION, self)
+            return
+        self._preview(*self.state.check_preview(finding))
 
     # ── Page 1: the layer model ──────────────────────────────────────────────
 
@@ -469,7 +583,7 @@ class MainDialog(wx.Dialog):
         finally:
             progress.Destroy()
         self._fill_results()
-        self.book.SetSelection(2)
+        self.book.SetSelection(RESULTS_PAGE)
         self._refresh()
         if summary.message:
             wx.MessageBox(summary.message, TITLE, wx.OK | wx.ICON_ERROR, self)
@@ -501,6 +615,7 @@ class MainDialog(wx.Dialog):
             icon = wx.ICON_WARNING
         wx.MessageBox(result.message, TITLE, wx.OK | icon, self)
         self._build_classes()  # the classes' current values, as KiCad now reports them
+        self._fill_check()  # a write marks the board check's findings as the old values'
         self._refresh()
 
     def _confirm(self, preview: Any) -> bool:

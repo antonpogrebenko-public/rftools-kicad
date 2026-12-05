@@ -251,3 +251,17 @@ def test_report_uses_the_site_tokens(tmp_path):
     assert "--background: #0b0d10;" in page and "--background: #f5f6f8;" in page
     assert '"Instrument Sans"' in page and '"IBM Plex Mono"' in page
     assert 'data-theme="auto"' in page and '<symbol id="rf-mark"' in page
+
+
+def test_the_report_shows_the_last_board_check_and_runs_none(tmp_path):
+    """openspec kicad-board-check 4.5: the kept check, never a new one."""
+    from rftools_kicad import webui as U
+    from tests.test_webui_actions import FakeUi, _check_session, _fails
+
+    session, state, _ = _check_session(tmp_path, board_check=_fails)
+    U.handle(session, {"action": "check_run"}, FakeUi())
+    calls = len(state.services.client.calls)
+    html = U.page(session, theme="light", controls=False)
+    assert "Last board check" in html and "to fix" in html
+    assert 'data-action="check_show"' not in html
+    assert len(state.services.client.calls) == calls

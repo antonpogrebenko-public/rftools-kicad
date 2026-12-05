@@ -40,8 +40,9 @@ TITLE = "rftools.io board calculations"
 PRIVACY_URL = "https://rftools.io/privacy/"
 
 METER_CELLS = 5
-STEPS = ("layers", "classes", "results")
-STEP_LABELS = {"layers": "Layer model", "classes": "Net classes", "results": "Results"}
+STEPS = ("layers", "check", "classes", "results")
+STEP_LABELS = {"layers": "Layer model", "check": "Check board", "classes": "Net classes",
+               "results": "Results"}
 REGIONS = ("header", "main", "footer", "panel")
 #: None, or the panel shown over the window.
 PANELS = ("key", "confirm_run", "write", "restore", "values", "notice")
@@ -141,7 +142,8 @@ def render_regions(
     """The inner HTML of each region in :data:`REGIONS`."""
     state = session.state
     if controls:
-        main = {"layers": _layers, "classes": _classes, "results": _results}[session.step](
+        main = {"layers": _layers, "check": _check, "classes": _classes,
+                "results": _results}[session.step](
             session, controls=True
         )
     else:
@@ -336,6 +338,122 @@ _FIELD_NAMES = {
 }
 
 
+# ── Step 2: the board check (openspec kicad-board-check) ─────────────────────
+
+#: The answers asked per class on the check step, beside the values it reads.
+_CHECK_FIELDS = (
+    ("impedance_target", "Z₀ target Ω", "Single-ended impedance target"),
+    ("diff_target", "Zdiff target Ω", "Differential impedance target"),
+    ("current", "Current A", "Current the class carries"),
+    ("voltage", "Supply V", "Supply voltage, for voltage drop and clearance"),
+    ("rise_ns", "Rise ns", "Fastest edge on the class (empty: 1 ns)"),
+)
+_VERDICT_BADGE = {"fail": ("warn", "to fix"), "near": ("warn", "near the limit"),
+                  "not-checked": ("muted", "not checked"), "pass": ("pass", "passed")}
+
+
+def _check(session: Session, controls: bool) -> str:
+    state = session.state
+    head = (
+        '<div class="head"><h1>Check board</h1><p>One press checks every net class against '
+        "rftools.io's calculators: impedance against its target, current capacity, voltage "
+        "drop, clearance for the voltage, crosstalk between neighbouring tracks and via stubs. "
+        "It reads the board; you add only what the board cannot tell it. Findings come worst "
+        "first.</p></div>"
+    )
+    parts = [head]
+    if state.check_refusal is not None:
+        parts.append(f'<div class="callout warn">{e(state.check_refusal.message)}</div>')
+    elif state.check_message:
+        parts.append(f'<div class="callout">{e(state.check_message)}</div>')
+    if state.check_stale and state.check_findings:
+        parts.append(f'<div class="callout warn">The board changed since this check '
+                     f'({e(state.check_date)}): check it again before acting on it.</div>')
+    questions = state.check_questions()
+    if questions:
+        asks = "".join(
+            f'<label class="check">{e(text)} <input type="text" class="num" data-action="form" '
+            f'data-name="{e(name)}" data-field="{e(field)}" '
+            f'value="{e(getattr(state.forms[name], field))}" '
+            f'aria-label="{e(text)}"></label>'
+            for name, field, text in questions
+        )
+        parts.append(f'<div class="panel form-row asks"><b>Needed:</b>{asks}</div>')
+    parts.append(_check_answers(state))
+    parts.append(_findings(state, controls))
+    plan = state.check_plan_cache
+    notes = list(plan.notes) if plan is not None else []
+    if notes:
+        parts.append("".join(f'<p class="note">{e(n)}</p>' for n in notes))
+    return "".join(parts)
+
+
+def _check_answers(state: DialogState) -> str:
+    rows = []
+    for nc in state.netclasses:
+        form = state.forms[nc.name]
+        name = e(nc.name)
+        base = f'data-action="form" data-name="{name}"'
+        cells = [f"<b>{name}</b>", f'<span class="mono">{e(form.layer or "–")}</span>']
+        for field, _head, what in _CHECK_FIELDS:
+            label = f"{nc.name}: {what}"
+            cells.append(f'<input type="text" class="num" {base} data-field="{field}" '
+                         f'value="{e(getattr(form, field))}" aria-label="{e(label)}" '
+                         f'title="{e(what)}">')
+        cells.append(f'<span class="cv">{e(_class_values(nc))} · clearance '
+                     f'{e(_mm(nc.clearance_nm))}</span>')
+        rows.append("<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
+    heads = ["Net class", "Routed on"] + [h for _, h, _ in _CHECK_FIELDS] + ["Class values"]
+    return (
+        '<details class="panel answers"><summary>What the check uses, per net class</summary>'
+        '<div class="scroll"><table class="tbl"><thead><tr>'
+        + "".join(f"<th>{e(h)}</th>" for h in heads)
+        + "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div></details>"
+    )
+
+
+def _findings(state: DialogState, controls: bool) -> str:
+    findings = state.check_findings
+    if not findings:
+        return ('<p class="note">No check yet. Enter a target, a current or a supply voltage '
+                "for the classes that need one, then press Check board.</p>")
+    date = f'<span class="note">Checked {e(state.check_date)}</span>' if state.check_date else ""
+    shown = [f for f in findings if f.verdict != "pass"]
+    passed = [f for f in findings if f.verdict == "pass"]
+    items = "".join(_finding(f, state, controls) for f in shown)
+    if passed:
+        inner = "".join(_finding(f, state, controls) for f in passed)
+        items += (f'<details class="passed"><summary>{len(passed)} '
+                  f'{"check" if len(passed) == 1 else "other checks"} passed</summary>'
+                  f"{inner}</details>")
+    return f'<div class="findings{" stale" if state.check_stale else ""}">{date}{items}</div>'
+
+
+def _finding(f: Any, state: DialogState, controls: bool) -> str:
+    tone, word = _VERDICT_BADGE.get(f.verdict, ("muted", f.verdict))
+    actions = []
+    if controls and not state.check_stale:
+        if f.can_show:
+            actions.append(f'<button type="button" class="btn" data-action="check_show" '
+                           f'data-id="{e(f.id)}">Show on board</button>')
+        if f.write_field is not None:
+            actions.append(f'<button type="button" class="btn primary" data-action="check_write" '
+                           f'data-id="{e(f.id)}">Write to {e(f.netclass)}…</button>')
+    notes = "".join(f"<li>{e(n)}</li>" for n in f.notes)
+    return (
+        f'<article class="panel finding {e(f.verdict)}">'
+        f'<div class="what"><span class="eyebrow">{e(f.kind.replace("-", " "))}</span>'
+        f'<span class="badge {tone}">{e(word)}</span></div>'
+        f'<div class="title">{e(f.title)}</div>'
+        + (f'<div class="fix">{e(f.fix)}</div>' if f.fix else "")
+        + (f'<div class="why">{e(f.why)}</div>' if f.why and f.verdict != "pass" else "")
+        + (f'<ul class="fnotes">{notes}</ul>' if notes else "")
+        + (f'<div class="meta">{e(f.formula)}</div>' if f.formula else "")
+        + (f'<div class="actions">{"".join(actions)}</div>' if actions else "")
+        + "</article>"
+    )
+
+
 def _classes(session: Session, controls: bool) -> str:
     state = session.state
     layers = state.trace_layers()
@@ -496,16 +614,28 @@ def _card(row: Any) -> str:
 
 def _footer(session: Session, budget_line: str | None) -> str:
     state = session.state
-    info = [f"<span>{e(budget_line or state.budget_line())}</span>"]
-    info += [f'<span class="warn-text">{e(err)}</span>' for err in state.errors()]
+    if session.step == "check":
+        info = [f"<span>{e(state.check_cost_line())}</span>"]
+    else:
+        info = [f"<span>{e(budget_line or state.budget_line())}</span>"]
+        info += [f'<span class="warn-text">{e(err)}</span>' for err in state.errors()]
     mode, reason = state.write_mode()
     if mode == MANUAL and reason:
         info.append(f'<span class="warn-text">{e(reason)}</span>')
     buttons = ['<button type="button" class="btn ghost" data-action="close">Close</button>']
     step = session.step
     if step == "layers":
-        buttons.append('<button type="button" class="btn primary" data-action="step" '
+        buttons.append('<button type="button" class="btn" data-action="step" '
                        'data-step="classes">Net classes →</button>')
+        buttons.append('<button type="button" class="btn primary" data-action="step" '
+                       'data-step="check">Check board →</button>')
+    elif step == "check":
+        buttons.append('<button type="button" class="btn" data-action="step" '
+                       'data-step="layers">← Layer model</button>')
+        buttons.append('<button type="button" class="btn" data-action="step" '
+                       'data-step="classes">Net classes →</button>')
+        buttons.append('<button type="button" class="btn primary" data-action="check_run">'
+                       "Check board</button>")
     elif step == "classes":
         buttons.append('<button type="button" class="btn" data-action="step" '
                        'data-step="layers">← Layer model</button>')
@@ -670,6 +800,13 @@ def _report_main(
     parts.append(_simple_table(("Net class", "Layer", "Figure", "Calculator", "Inputs"),
                                state.planned_rows()))
     parts.append(_results(session, controls=False))
+    # The last board check kept for this project, as it was: the report never runs one.
+    if state.check_findings:
+        parts.append('<div class="head"><h2>Last board check</h2></div>')
+        if state.check_stale:
+            parts.append(f'<div class="callout warn">The board changed since this check '
+                         f'({e(state.check_date)}).</div>')
+        parts.append(_findings(state, controls=False))
     return "".join(parts)
 
 
@@ -724,6 +861,8 @@ class Update:
 ALL = REGIONS
 _FORM_BOOLS = ("selected", "single_ended", "via")
 _FORM_TEXTS = ("impedance_target", "diff_target", "cpw_gap", "current", "layer")
+#: The board check's answers, kept per project (DialogState.set_answer).
+_ANSWER_TEXTS = ("voltage", "rise_ns")
 
 
 def start(state: DialogState) -> Session:
@@ -773,6 +912,9 @@ def _form(session: Session, message: Any, ui: UiPort) -> Update:
     before = state.forms[name]
     if field in _FORM_BOOLS:
         state.set_form(name, **{field: bool(value)})
+    elif field in _ANSWER_TEXTS:
+        state.set_answer(name, **{field: "" if value is None else str(value)})
+        return Update(("footer",))
     elif field in _FORM_TEXTS:
         state.set_form(name, **{field: "" if value is None else str(value)})
         if field == "layer":  # a select, not typed in: its row's Also-on list changes
@@ -935,6 +1077,27 @@ def _copy_values(session: Session, message: Any, ui: UiPort) -> Update:
     return Update(("panel",))
 
 
+def _check_run(session: Session, message: Any, ui: UiPort) -> Update:
+    """Check board: one request (spec: "only when the user asks, at a stated cost")."""
+    ui.progress(0, 1, "Checking the board")
+    try:
+        session.state.run_board_check()
+    finally:
+        ui.progress_done()
+    return Update(ALL)
+
+
+def _check_show(session: Session, message: Any, ui: UiPort) -> Update:
+    text = session.state.show_on_board(str(message.get("id") or ""))
+    session.state.check_message = text
+    return Update(("main",))
+
+
+def _check_write(session: Session, message: Any, ui: UiPort) -> Update:
+    preview, reason = session.state.check_preview(str(message.get("id") or ""))
+    return _show_preview(session, preview, reason, panel="write")
+
+
 def _close_panel(session: Session, message: Any, ui: UiPort) -> Update:
     session.panel, session.notice, session.notice_error, session.preview = None, "", False, None
     return Update(("panel",))
@@ -960,6 +1123,7 @@ _ACTIONS = {
     "check_allowance": _check_allowance,
     "write": _write, "restore": _restore, "confirm": _confirm, "copy_values": _copy_values,
     "close_panel": _close_panel, "open": _open, "close": _close,
+    "check_run": _check_run, "check_show": _check_show, "check_write": _check_write,
 }
 
 

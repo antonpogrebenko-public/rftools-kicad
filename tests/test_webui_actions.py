@@ -306,3 +306,86 @@ def test_the_header_counts_with_separators_and_names_the_key(tmp_path):
     header = U.render_regions(U.start(state))["header"]
     assert "9,997 of 10,000" in header and header.count("<i") <= 5 + 1
     assert state.services.settings.key_id in header
+
+
+# ── The board check step (openspec kicad-board-check) ────────────────────────
+
+def _check_session(tmp_path, board_check=None):
+    from tests.support import FakeClient
+    from tests.test_checks import board_with_problems
+
+    kicad = FakeKiCad(sample_classes(), version=FIXED_KICAD)
+    project = FakeProject(kicad)
+    classes = [NetClassValues.from_kipy(nc) for nc in project.get_net_classes()]
+    board = board_with_problems()
+    board.nets = {"Power": ["PWR"], "HighSpeed": ["RF1"], "Default": ["CLK"]}
+    client = FakeClient(board_check=board_check) if board_check else FakeClient()
+    services = FakeServices(tmp_path, project=project, board=board, client=client)
+    state = DialogState(layer_model(four_layer()), classes, services)
+    return U.start(state), state, board
+
+
+def _fails(checks):
+    from tests.test_checks import _failing_current
+
+    return _failing_current(checks)
+
+
+def test_the_check_step_is_second_and_the_layer_step_leads_to_it(tmp_path):
+    session, state, _ = _check_session(tmp_path)
+    assert U.STEPS[:2] == ("layers", "check")
+    footer = U.render_regions(session)["footer"]
+    assert 'data-step="check">Check board →' in footer
+
+
+def test_opening_the_check_step_spends_nothing(tmp_path):
+    session, state, _ = _check_session(tmp_path)
+    U.handle(session, {"action": "step", "step": "check"}, FakeUi())
+    html = every_region(session)
+    assert "A board check uses 1 API call" in html
+    assert "No check yet" in html
+    assert [c for c in state.services.client.calls if c[0] == "board_check"] == []
+
+
+def test_check_board_sends_one_request_and_lists_findings_worst_first(tmp_path):
+    session, state, _ = _check_session(tmp_path, board_check=_fails)
+    ui = FakeUi()
+    U.handle(session, {"action": "step", "step": "check"}, ui)
+    U.handle(session, {"action": "form", "name": "Power", "field": "current", "value": "2"}, ui)
+    update = U.handle(session, {"action": "check_run"}, ui)
+    assert "main" in update.regions and ui.finished
+    assert len([c for c in state.services.client.calls if c[0] == "board_check"]) == 1
+    main = U.render_regions(session)["main"]
+    assert main.index("to fix") < main.index("Show on board")
+    assert 'data-action="check_write"' in main and "Write to Power…" in main
+
+
+def test_a_voltage_typed_on_the_check_step_is_kept_and_never_rerenders_main(tmp_path):
+    session, state, _ = _check_session(tmp_path)
+    update = U.handle(session, {"action": "form", "name": "Power", "field": "voltage",
+                                "value": "5"}, FakeUi())
+    assert "main" not in update.regions
+    assert state.forms["Power"].voltage == "5"
+    assert state.check_store.answers(state._project_key())["Power"]["voltage"] == "5"
+
+
+def test_write_from_a_finding_opens_the_write_preview(tmp_path):
+    session, state, _ = _check_session(tmp_path, board_check=_fails)
+    ui = FakeUi()
+    U.handle(session, {"action": "form", "name": "Power", "field": "current", "value": "2"}, ui)
+    U.handle(session, {"action": "check_run"}, ui)
+    finding = next(f for f in state.check_findings if f.kind == "current")
+    U.handle(session, {"action": "check_write", "id": finding.id}, ui)
+    assert session.panel == "write"
+    assert [(c.netclass, c.field) for c in session.preview.changes] == [("Power", "track_width")]
+
+
+def test_show_on_board_selects_and_says_so(tmp_path):
+    session, state, board = _check_session(tmp_path, board_check=_fails)
+    ui = FakeUi()
+    U.handle(session, {"action": "step", "step": "check"}, ui)
+    U.handle(session, {"action": "check_run"}, ui)
+    finding = next(f for f in state.check_findings if f.kind == "crosstalk")
+    U.handle(session, {"action": "check_show", "id": finding.id}, ui)
+    assert board.selected
+    assert "Selected 2 items" in U.render_regions(session)["main"]
