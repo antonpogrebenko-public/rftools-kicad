@@ -8,7 +8,8 @@ A KiCad 10 plugin that reads the open board's stackup and net classes and works 
 - two track widths for a current, each named by its method:
   - the **rftools thermal model (board-specific)** width, for the board's thickness and the copper plane nearest the trace. It is rftools' own steady-state model, checked against published results, and is not IPC-2152;
   - the **IPC-2152 Fig. 5-1** width, the chart IPC-2152 recommends when nothing else about the board is known: the conservative width for any conductor, not IPC-2221's chart scaled by a factor;
-- via impedance, capacitance, inductance and current capacity.
+- via impedance, capacitance, inductance and current capacity;
+- a one-click **board check**: impedance against its target, current capacity, voltage drop, IPC-2221 clearance for a voltage, crosstalk between neighbouring tracks and via stubs, listed worst first with the fix, for one API call (see [Check board](#check-board)).
 
 ![The plugin's results in KiCad: impedance, target widths and gaps, and a width for a current, each with its formula reference and engine version](docs/images/kicad-plugin-results-dark.png)
 
@@ -72,12 +73,13 @@ The `RFTOOLS_API_KEY` environment variable, if set, is used instead of the saved
 
 ## Using it
 
-The window has three steps, in rftools.io's design. Where KiCad's Python cannot show a web page (Linux without `python3-wxgtk-webview4.0`), the plugin opens the same window with your desktop's own controls, where the steps are tabs and the switches are tick boxes.
+The window has four steps, in rftools.io's design. Where KiCad's Python cannot show a web page (Linux without `python3-wxgtk-webview4.0`), the plugin opens the same window with your desktop's own controls, where the steps are tabs and the switches are tick boxes.
 
 ![The layer model: the board's stackup drawn as a cross-section beside the copper layers and their plane switches](docs/images/kicad-plugin-layers-dark.png)
 
 1. **Layer model.** Review the structure the plugin proposes for each copper layer: microstrip on the outer layers, stripline between planes on the inner layers, with the heights and εr it read. Where two or more dielectric plies lie between a trace and its plane, it adds their heights and takes their thickness-weighted εr, and says so. A switch that is on means the layer is a solid reference plane with no traces of its own. KiCad does not say which copper layers are planes, so at first every layer is computed as a signal layer against its neighbours, and the board-specific width for a current credits no plane. To choose the planes, leave on only the layers that are planes: the others are then computed against them. On a two-layer board, leave both on unless one side is a solid pour; switching both off leaves nothing to compute against. Switching a layer back returns to the proposal, and a layer that cannot be computed says why. The model is worked out again at once. Nothing is computed until you run.
-2. **Net classes.** Tick the classes to compute. For each class you can enter:
+2. **Check board.** See [Check board](#check-board) below.
+3. **Net classes.** Tick the classes to compute. For each class you can enter:
    - a single-ended target (Ω);
    - a differential target (Ω);
    - a coplanar gap (mm);
@@ -87,7 +89,7 @@ The window has three steps, in rftools.io's design. Where KiCad's Python cannot 
    - **Z₀**: the impedance at the class's present track width, a call of its own per layer. It is on for a class with nothing else asked, and turns off when you enter a target, a current or a via check, unless you set it yourself.
 
    Typing a value into a class ticks it. A net class covers the whole board, but an impedance width depends on the layer. The width written to a class is the one for the layer it is routed on. You can also compute outer layers under their solder mask, set the manufacturing grid (0.001 mm by default) and the **temperature rise** a current may cause (10 °C by default, 1 to 100 °C). Every width for a current names the rise it was computed for. The grid and the rise are kept for next time.
-3. **Results.** After you click **Run**, each figure shows:
+4. **Results.** After you click **Run**, each figure shows:
    - the class's current value;
    - the suggested value (a width or gap on the grid, or the width for a current, with its method named; the row's note gives both widths for a current, the board it was computed for and why the suggested one was chosen);
    - the value the API computed at it;
@@ -108,6 +110,37 @@ If rftools.io refuses a call, the dialog says why and what to do, above the resu
 | No connection | that rftools.io could not be reached, and any cached results |
 | Certificate not verified | that rftools.io's HTTPS certificate could not be checked, why, and how to reinstall the plugin's certificates |
 
+## Check board
+
+**Check board** checks the whole open board in one press and lists what is wrong, worst first. It runs only when you press the button, never when the window opens, and one check is **one API call** however many classes the board has, on every plan. The last check stays on screen with its date. If the board has changed since, it says so, and you check it again before acting on it.
+
+What it checks:
+
+| Check | Read from the board | Asked once per project | Flagged when |
+|---|---|---|---|
+| Impedance | the class's width (or pair width and gap) on the layer it is routed on | the target, as in Net classes | off the target by more than ±5 % |
+| Current capacity | the narrowest track of the class's nets longer than 1 mm (the class width when it has no tracks) | the current, as in Net classes | narrower than the width the current needs at your temperature rise |
+| Voltage drop | each net's routed length and widths, and its copper | the current and the supply voltage | the drop is more than 3 % of the supply |
+| Clearance | the class's clearance, and whether it is routed on an outer or an inner layer | the supply voltage | below IPC-2221's minimum (B2 outer uncoated, B1 inner) |
+| Crosstalk | for each pair of classes on an outer layer, the closest parallel run between tracks of different nets: spacing, length side by side, height and εr | the rise time (1 ns unless you set it) | worse than −30 dB |
+| Via stubs | each via's span, the layers its net's tracks leave it on, and the stackup's thicknesses | the rise time | the stub resonates below 5 × the signal's bandwidth |
+
+Each finding says what was checked, the figure and its limit, why it matters, and the fix:
+
+- **Show on board** selects the tracks or vias it is about in the PCB editor.
+- **Write to *class*…** appears when the fix is a class's track width, pair gap or clearance. It goes through the same preview, write and restore as the calculation step. A width written to a class is used by new tracks; existing tracks keep their width until you re-route them or use Edit Track & Via Properties. When the class width already meets the fix and only some drawn tracks are narrower, the finding says so and shows them, with no write.
+- Spacing and stub fixes are described in words, because they mean re-routing or back-drilling.
+
+What the check simplifies, and says on each finding it applies to:
+
+- voltage drop uses a net's whole routed length, so it is the most it can be;
+- crosstalk is checked on outer layers only, because the calculator models outer-layer tracks;
+- clearance takes the supply voltage as the difference to every neighbour;
+- a net drawn as a copper pour is not given a voltage drop;
+- a diff pair's own two halves are never checked against each other (pairs are named `…P`/`…N` or `…+`/`…-`, as KiCad names them).
+
+A check carries at most 100 items; on a larger board it says how many were left out. The supply voltages and rise times you enter are kept per project in `checks.json`, beside the settings file, with the last check's results.
+
 ## What a run costs
 
 Each figure is one API call:
@@ -123,7 +156,7 @@ Before each run, the dialog states the most calls the run will use and how many 
 
 ## What is sent to rftools.io
 
-Each request holds a calculator name, such as `microstrip-impedance`, and numbers: widths, heights, εr, copper thickness or weight, the board's thickness, a current or a target. It also carries your key (in the `X-API-Key` header, over HTTPS only) and `User-Agent: rftools-kicad/<version>`.
+Each request holds a calculator name, such as `microstrip-impedance`, and numbers (a board check holds a list of checks, each a kind, an id such as `c3` and those numbers): widths, heights, εr, copper thickness or weight, the board's thickness, a current or a target. It also carries your key (in the `X-API-Key` header, over HTTPS only) and `User-Agent: rftools-kicad/<version>`.
 
 The plugin never sends the board file, net or net-class names, layer names, the project name or its path.
 
@@ -131,10 +164,10 @@ The plugin never sends the board file, net or net-class names, layer names, the 
 
 Nothing in the board or the project changes unless you ask:
 
-1. After a run, click **Write to net classes…**. The preview lists, for each selected class, the current and proposed track width, differential-pair width and differential-pair gap.
-2. Only those three fields can change, and only where a value differs. Click **Write to net classes** to confirm, or Cancel to change nothing.
+1. After a run, click **Write to net classes…** (or **Write to *class*…** on a board-check finding). The preview lists, for each selected class, the current and proposed track width, differential-pair width, differential-pair gap and clearance.
+2. Only those four fields can change, and only where a value differs. The calculation step proposes widths and gaps; only a board-check finding proposes a clearance. Click **Write to net classes** to confirm, or Cancel to change nothing.
 3. Before writing, the plugin records the previous values and counts the nets in each class it will write. It then reads the classes and the nets back:
-   - If KiCad applied nothing, or put other values in the three fields, the plugin says the write was not applied.
+   - If KiCad applied nothing, or put other values in the four fields, the plugin says the write was not applied.
    - If a written class no longer lists itself as its only constituent, holds a different number of nets, or changed in any other setting, or if another class changed, the plugin says: **"The write did not apply correctly. Do not save the board; close it without saving and reopen it."**
 
 The width proposed for a class is the width for its single-ended target on its routing layer. Without a target, it is the width for its current on its routing layer, rounded up to the grid, but only if the class is narrower than that:
