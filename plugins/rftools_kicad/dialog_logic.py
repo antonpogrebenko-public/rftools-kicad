@@ -645,7 +645,10 @@ class DialogState:
                 seen.append(row.refusal.message)
         self.refusals = tuple(seen)
         if api.last_usage is not None:
-            self.usage = api.last_usage
+            # A call's usage headers carry no tier: keep what the usage read said
+            # (the header lost "API" after a run, retest 2026-12-05).
+            fresh = {k: v for k, v in api.last_usage.items() if v is not None}
+            self.usage = {**(self.usage or {}), **fresh}
         return RunSummary(self.results, self.refusals, api.requests - before)
 
     def _problem_row(self, item: PlannedItem) -> ResultRow:

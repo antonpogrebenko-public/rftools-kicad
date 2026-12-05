@@ -852,3 +852,20 @@ def test_forget_key_removes_the_saved_key(tmp_path):
     message = state.forget_key()
     assert not state.has_key and message.startswith("Removed key rfc_")
     assert "apiKey" not in json.loads(state.services.settings.path.read_text())
+
+
+def test_a_run_keeps_the_tier_its_usage_headers_lack(tmp_path):
+    class WithHeaders(dict):  # a calculation result whose usage came from its headers
+        usage = {"allowance": 10000, "used": 4, "remaining": 9996,
+                 "resetAt": "2027-01-01T00:00:00+00:00"}
+
+    def calculate(slug, inputs):
+        return WithHeaders(answer(slug, inputs))
+
+    state = state_for(tmp_path, client=FakeClient(calculate=calculate, solve=solver()))
+    state.refresh_usage()
+    tier = state.usage["tier"]
+    assert tier
+    state.set_form("HighSpeed", selected=True)
+    state.run()
+    assert state.usage["tier"] == tier and state.usage["remaining"] == 9996
