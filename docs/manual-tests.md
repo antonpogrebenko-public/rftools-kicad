@@ -78,28 +78,29 @@ Run this on the first release that contains KiCad commit `d622c37a` (a later 10.
 
 ## The board check (openspec kicad-board-check 6.7)
 
-Not yet run. Needs the board-check endpoint live (backend) and plugin 0.5.0.
+Run 2026-12-06 on macOS (below). Needs the board-check endpoint live (backend) and plugin 0.5.0.
 
 1. Open `golden/boards/rftools-golden-check` (G2's six-layer stackup, built by `scripts/make_golden_boards.py`). Leave the layer model as proposed.
 2. On **Check board**, before pressing anything: no request is made, and the step states that a check uses one call and how many are left.
 3. Enter Z50's target 50 Ω, Power2A's current 2 A and supply 5 V, and Fast's rise time 0.04 ns (Clock and Z50 stay at 1 ns). Press **Check board**: exactly one call is spent.
-4. Expected findings, worst first (computed 2026-12-06 by the plugin's request builder and the backend's own service on the same geometry; KiCad's read of the board may move the figures slightly, never the verdicts):
+4. Expected findings, worst first, with the layer model as proposed (KiCad reports no layer types, so no plane is credited under a current):
 
    | Verdict | Finding | Fix |
    |---|---|---|
    | fail | Z50 is 62 Ω against a 50 Ω target (±5 %) on F.Cu | width 0.306 mm (Write to Z50) |
    | fail | Fast vias leave a 0.885 mm stub resonating at 40 GHz (needs at least 43.8 GHz) | back-drill (resonance 120 GHz) |
-   | fail | Power2A: its narrowest track (0.5 mm) against the 0.529 mm the current needs (rftools thermal model) | width 0.529 mm (Write to Power2A) |
+   | fail | Power2A: its narrowest track (0.5 mm) against the 1.02 mm the current needs (rftools thermal model) | width 1.024 mm (Write to Power2A); 1.0239 mm is G3's board-specific width with no plane. With In1.Cu credited as a plane it is 0.529 mm |
    | fail | Clock and Z50 (CLK / RF1) run 38 mm side by side 0.15 mm apart on F.Cu: −28.8 dB | space 0.176 mm (re-route) |
    | pass | PWR drops up to 0.104 V (2.1 % of the supply; limit 3 %) | – |
    | pass | Power2A clearance 0.2 mm against IPC-2221's 0.1 mm (B2) | – |
 
 5. **Show on board** on the crosstalk finding selects the RF1 and CLK tracks; on the stub finding, the via.
-6. **Write to Power2A…**: the preview shows the track width 0.5 → 0.529 mm and says existing tracks keep their width. Confirm, then restore from the Net classes or Results step. After the write the findings are marked as the old values.
+6. **Write to Power2A…**: the preview shows the track width 0.5 → 1.024 mm and says existing tracks keep their width. Confirm, then restore from the Net classes or Results step. After the write the findings are marked as the old values.
 7. Close and reopen the plugin: the answers (5 V, 0.04 ns) are kept, and the last check shows with its date, marked as changed if the board was edited.
 
 | Date | Platform | KiCad | Plugin | Calls spent | Findings as expected | Show / write / restore | Notes |
 |---|---|---|---|---|---|---|---|
+| 2026-12-06 | macOS | 10.0.8 | 0.5.0 from the custom repository | 1 (9,974 → 9,973 left) | yes: the six above, worst first. Before the run the board read gave the via F.Cu–B.Cu on HS (0.885 mm stub) and Clock/Z50 at 0.15 mm for 38 mm | Show selected the CLK and RF1 tracks; Power2A 0.5 → 1.024 mm written (applied), the findings then marked as the old values; restore 1.024 → 0.5 mm applied | Through 0.5.0's own code (`DialogState.run_board_check`, `show_on_board`, `check_preview`/`apply`, `restore_preview`) over KiCad's IPC socket, on the founder's key; the founder updated the plugin and opened the board. The window itself was not exercised in this pass. |
 
 ## Install from the custom repository (task 6.2)
 
