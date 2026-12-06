@@ -1,0 +1,38 @@
+{
+  "$comment": "The field solver's own answer for G1's microstrip at 50 \u03a9 (openspec kicad-simulations, D7), from the plugin's cross-section run through the worker's handler on 2026-12-06. The live check compares production with it within the solver's uncertainty plus the 0.001 mm grid. Regenerate when the solver changes.",
+  "G1": {
+    "layer": "F.Cu",
+    "target": 50,
+    "params": {
+      "solveMode": "solve",
+      "planes": "bottom",
+      "layers": [
+        {
+          "thickness": 0.00151,
+          "er": 4.5,
+          "tanD": 0.02
+        }
+      ],
+      "conductors": [
+        {
+          "role": "signal",
+          "boundary": 1,
+          "x": 0.0,
+          "width": 0.002797,
+          "thickness": 3.5000000000000004e-05
+        }
+      ],
+      "frequencies": [
+        1000000000.0
+      ],
+      "designFrequency": 1000000000.0,
+      "solveFor": {
+        "parameter": "width",
+        "target": 50.0
+      }
+    },
+    "solvedWidthMm": 2.794495635965205,
+    "achievedOhm": 50.00000094520914,
+    "uncertainty": 0.0009452779000345573
+  }
+}
