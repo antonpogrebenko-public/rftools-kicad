@@ -41,7 +41,7 @@ def case_for(slug, inputs):
     return (exact or cases)[0]
 
 
-def production(g1_value=None, scale=None):
+def production(g1_value=None, scale=None, fs_width=None):
     """A client answering G1–G3b with the golden values (optionally one of them off).
 
     ``scale`` is ``(case id, output, factor)``.
@@ -82,17 +82,24 @@ def production(g1_value=None, scale=None):
             out.append({"id": check["id"], "kind": check["kind"], "verdict": "pass", **answer})
         return out
 
-    return FakeClient(calculate=calculate, solve=solve, board_check=board_check)
+    recorded = L.load_field_solver()
+    fs_value = recorded["solvedWidthMm"] / 1e3 if fs_width is None else fs_width
+    return FakeClient(calculate=calculate, solve=solve, board_check=board_check, job_script={
+        "impedance_field_solver": [{
+            "status": "completed", "result": {"solveFor": {"value": fs_value, "achieved": 50.0,
+                                                           "reachable": 1}}}]})
 
 
 def test_the_golden_cases_pass_with_exactly_five_metered_calls():
     client = production()
     results, requests = L.run(client, golden())
-    assert [r.id for r in results] == ["G1", "G2", "G3", "G3b", "BC"]
+    assert [r.id for r in results] == ["G1", "G2", "G3", "G3b", "BC", "FS"]
     assert all(r.ok for r in results), [r.problems for r in results]
-    assert requests == 5 == L.MAX_CALLS
+    assert requests == 6 == L.MAX_CALLS
     kinds = [c[0] for c in client.calls]
-    assert kinds == ["usage", "solve", "calculate", "calculate", "calculate", "board_check"]
+    assert kinds[:6] == ["usage", "solve", "calculate", "calculate", "calculate", "board_check"]
+    assert kinds[6:] == ["submit_job", "get_job", "fetch_result"]
+    assert client.calls[6][1]["params"] == L.load_field_solver()["params"]
     # The board check carries the four cases, at the golden widths, with no names.
     checks = client.calls[5][1]["checks"]
     assert [(c["id"], c["kind"]) for c in checks] == [
@@ -136,7 +143,7 @@ def test_a_value_beyond_one_part_in_a_million_fails_and_is_named():
 
 def test_a_board_specific_width_that_differs_fails_g3b_alone():
     results, _ = L.run(production(scale=("G3b", "widthBoardMm", 1 + 2e-6)), golden())
-    assert [r.ok for r in results] == [True, True, True, False, False]
+    assert [r.ok for r in results] == [True, True, True, False, False, True]
     assert results[3].problems[0].startswith("widthBoardMm is ")
     assert results[4].problems[0].startswith("G3b widthBoardMm is ")
 
@@ -148,10 +155,10 @@ def test_a_value_within_tolerance_passes():
 
 def test_too_little_allowance_runs_nothing():
     client = production()
-    client._usage = dict(USAGE, remaining=4)  # one short of G1–G3b's four and the check
+    client._usage = dict(USAGE, remaining=5)  # one short of the six calls the check needs
     results, requests = L.run(client, golden())
     assert requests == 0 and client.metered == []
-    assert not results[0].ok and "has 4 calls left" in results[0].problems[0]
+    assert not results[0].ok and "has 5 calls left" in results[0].problems[0]
 
 
 def test_a_refusal_fails_the_case_with_its_message():
@@ -176,7 +183,7 @@ def test_main_reports_to_the_step_summary_and_the_exit_code(tmp_path, capsys):
     environ = {"RFTOOLS_API_KEY": KEY, "GITHUB_STEP_SUMMARY": str(summary)}
     assert L.main([], environ=environ, client_factory=lambda key: production()) == 0
     text = summary.read_text()
-    assert "## Live golden cases" in text and "Passed: 5 metered calls (at most 5)" in text
+    assert "## Live golden cases" in text and "Passed: 6 metered calls (at most 6)" in text
     assert KEY not in capsys.readouterr().out
     bad = lambda key: production(g1_value=2.7)  # noqa: E731
     assert L.main([], environ=environ, client_factory=bad) == 1
@@ -187,6 +194,15 @@ def test_through_the_plugins_client_over_http(service):
     def answer(request):
         if request.path.endswith("/usage"):
             return 200, dict(USAGE), {}
+        if request.path == "/api/py/v1/jobs":
+            return 200, {"jobId": "j1", "status": "queued"}, {}
+        if request.path == "/api/py/v1/jobs/j1":
+            url = service.base_url.replace("/api/py/v1", "/results/j1.json")
+            return 200, {"jobId": "j1", "status": "completed", "resultUrl": url}, {}
+        if request.path.startswith("/results/"):
+            recorded = L.load_field_solver()
+            return 200, {"solveFor": {"value": recorded["solvedWidthMm"] / 1e3,
+                                      "reachable": 1}}, {}
         body = request.json
         if request.path.endswith("/board-check"):
             return 200, {"results": production()._board_check(body["checks"])}, {}
@@ -204,13 +220,16 @@ def test_through_the_plugins_client_over_http(service):
         }, {}
 
     service.handler = answer
-    results, requests = L.run(service.client(), golden())
+    client = service.client()
+    client.result_hosts = frozenset({"127.0.0.1"})
+    results, requests = L.run(client, golden())
     assert all(r.ok for r in results), [r.problems for r in results]
     paths = [r.path for r in service.requests]
     assert paths == ["/api/py/v1/usage", "/api/py/v1/calculate/solve",
                      "/api/py/v1/calculate", "/api/py/v1/calculate", "/api/py/v1/calculate",
-                     "/api/py/v1/calculate/board-check"]
-    assert requests == 5
+                     "/api/py/v1/calculate/board-check", "/api/py/v1/jobs",
+                     "/api/py/v1/jobs/j1", "/results/j1.json"]
+    assert requests == 6
 
 
 def test_main_makes_the_plugins_client(monkeypatch, capsys):
@@ -228,3 +247,20 @@ def test_main_makes_the_plugins_client(monkeypatch, capsys):
     [client] = made
     assert isinstance(client, Client) and client.base_url == "https://rftools.io/api/py/v1"
     assert KEY not in capsys.readouterr().out
+
+
+def test_a_field_solver_width_that_differs_fails_fs_alone():
+    recorded = L.load_field_solver()
+    results, _ = L.run(production(fs_width=recorded["solvedWidthMm"] / 1e3 * 1.01), golden())
+    assert [r.ok for r in results] == [True, True, True, True, True, False]
+    assert results[5].problems[0].startswith("solved width")
+
+
+def test_a_queued_field_solver_run_is_waited_for(monkeypatch):
+    client = production()
+    client.job_script["impedance_field_solver"].insert(0, {"status": "queued",
+                                                           "queuePosition": 2})
+    slept = []
+    monkeypatch.setattr(L.time, "sleep", slept.append)
+    results, _ = L.run(client, golden())
+    assert results[-1].ok and slept == [2.0]

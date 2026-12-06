@@ -27,7 +27,11 @@ certifi) — the path a user's run takes, with no result cache:
         the golden width and ``current`` checks at the board-specific width:
         its figures must be the same golden values
 
-That is **at most five metered calls per run**; reading the allowance first
+    FS  one field-solver run (openspec kicad-simulations): G1's microstrip
+        solved for 50 Ω, the width equal to golden/field-solver.json within the
+        solver's uncertainty plus the 0.001 mm grid
+
+That is **at most six metered calls per run**; reading the allowance first
 (``GET /v1/usage``) is never metered. Every output is compared with the
 golden value to a relative 1e-6, the parity check's tolerance. The exit code
 is 1 on any difference, refusal or shortfall.
@@ -37,9 +41,11 @@ repository without the secret stays green.
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -55,9 +61,11 @@ from rftools_kicad.stackup import layer_model  # noqa: E402
 GOLDEN = ROOT / "golden" / "kicad-golden.json"
 ENV_VAR = "RFTOOLS_API_KEY"
 #: G1 one solve; G2, G3 and G3b one forward call each.
-#: The four golden cases, one call each, and one board check of all four (openspec
-#: kicad-board-check 6.2).
-MAX_CALLS = 5
+#: The four golden cases, one call each, one board check of all four (openspec
+#: kicad-board-check 6.2), and one field-solver run (openspec kicad-simulations 6.2).
+MAX_CALLS = 6
+#: How long the field-solver run may take on any lane before the check fails, s.
+FIELD_SOLVER_TIMEOUT_S = 180
 REL_TOL = 1e-6
 
 
@@ -103,7 +111,7 @@ def run(client, golden: dict, *, key_id: str = "(key)") -> tuple:
     results = []
     usage, refusal = api.usage()
     cases = golden["cases"]
-    needed = min(MAX_CALLS, len(cases) + 1)
+    needed = min(MAX_CALLS, len(cases) + 2)
     if refusal is not None:
         result = CaseResult("usage", "", "usage")
         result.fail(f"the allowance could not be read: {refusal.message}")
@@ -152,6 +160,7 @@ def run(client, golden: dict, *, key_id: str = "(key)") -> tuple:
         compare(result, values, case["outputs"])
         results.append(result)
     results.append(board_check_case(api, cases))
+    results.append(field_solver_case(api, load_field_solver()))
     if api.requests > MAX_CALLS:
         extra = CaseResult("calls", "", "count")
         extra.fail(f"{api.requests} metered calls were made; the check may spend {MAX_CALLS}")
@@ -203,6 +212,56 @@ def board_check_case(api: Api, cases: list) -> CaseResult:
         result.lines.append((label, got, want, "ok" if same else "DIFFERS"))
         if not same:
             result.fail(f"{label} is {got!r}, golden {want!r}")
+    return result
+
+
+def load_field_solver() -> dict:
+    path = Path(__file__).resolve().parent.parent / "golden" / "field-solver.json"
+    return json.loads(path.read_text(encoding="utf-8"))["G1"]
+
+
+def field_solver_case(api: Api, recorded: dict, *, sleep=None, clock=None) -> CaseResult:
+    """G1's microstrip through the field solver on production: one submitted run,
+    whose solved width must equal the recorded one within the solver's uncertainty
+    plus the 0.001 mm grid (openspec kicad-simulations, D7)."""
+    result = CaseResult("FS", "impedance_field_solver", "job")
+    job, refusal = api.submit_job("impedance_field_solver", recorded["params"])
+    if refusal is not None:
+        result.fail(f"refused: {refusal.message}")
+        return result
+    sleep, clock = sleep or time.sleep, clock or time.monotonic
+    started = clock()
+    while True:
+        record, refusal = api.get_job(str(job.get("jobId")))
+        if refusal is not None:
+            result.fail(f"reading the run was refused: {refusal.message}")
+            return result
+        if (record or {}).get("status") in ("completed", "failed"):
+            break
+        if clock() - started > FIELD_SOLVER_TIMEOUT_S:
+            result.fail(f"the run did not finish within {FIELD_SOLVER_TIMEOUT_S} s")
+            return result
+        sleep(2.0)
+    if record.get("status") == "failed":
+        result.fail(f"the run failed: {record.get('errorMessage') or record.get('error')}")
+        return result
+    payload, refusal = api.fetch_result(record["resultUrl"])
+    if refusal is not None:
+        result.fail(f"the result could not be fetched: {refusal.message}")
+        return result
+    solve = (payload or {}).get("solveFor") or {}
+    got = solve.get("value")
+    want = recorded["solvedWidthMm"]
+    if got is None or not solve.get("reachable", 1):
+        result.lines.append(("solved width (mm)", None, want, "MISSING"))
+        result.fail("the field solver returned no solved width")
+        return result
+    got_mm = float(got) * 1e3
+    tolerance = want * float(recorded.get("uncertainty") or 0) + 0.001
+    same = abs(got_mm - want) <= tolerance
+    result.lines.append(("solved width (mm)", got_mm, want, "ok" if same else "DIFFERS"))
+    if not same:
+        result.fail(f"solved width {got_mm!r} mm, recorded {want!r} mm (tolerance {tolerance:.4g})")
     return result
 
 

@@ -5,10 +5,11 @@ name: Live golden cases
 # is published (release.yml calls this workflow), and on demand. It runs on
 # Python 3.9, the oldest interpreter the plugin supports (KiCad's on macOS).
 #
-# Cost: at most 5 metered API calls per run — G1 one solve, one forward call
+# Cost: at most 6 metered API calls per run — G1 one solve, one forward call
 # each for G2, G3 and G3b (trace-width-current's board-specific width, openspec
-# trace-thermal-model), and one board check of all four (openspec
-# kicad-board-check). Reading the allowance first is free. Nothing is cached
+# trace-thermal-model), one board check of all four (openspec kicad-board-check)
+# and one field-solver run (openspec kicad-simulations; on a paid key it also
+# holds about 1 credit). Reading the allowance first is free. Nothing is cached
 # between runs.
 #
 # Needs the repository secret RFTOOLS_API_KEY: a free key created through
@@ -56,6 +57,6 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install --only-binary :all: -r plugins/requirements.txt
-      - name: G1 solve, G2, G3 and G3b forward, and a board check (5 calls at most)
+      - name: G1 solve, G2, G3 and G3b forward, a board check and a field-solver run (6 calls)
         if: steps.key.outputs.set == 'true'
         run: python scripts/live_golden.py
