@@ -389,3 +389,97 @@ def test_show_on_board_selects_and_says_so(tmp_path):
     U.handle(session, {"action": "check_show", "id": finding.id}, ui)
     assert board.selected
     assert "Selected 2 items" in U.render_regions(session)["main"]
+
+
+# ── Simulations (openspec kicad-simulations, D4) ─────────────────────────────
+
+def _sim_session(tmp_path, paid=False):
+    from rftools_kicad import webui as U
+    from tests.test_sim_logic import checked_state
+
+    state, client, key = checked_state(tmp_path)
+    if paid:
+        state.usage = {"tier": "pro", "remaining": 90}
+    session = U.start(state)
+    session.step, session.panel = "check", None
+    return session, state, client, key
+
+
+def test_the_field_solver_asks_first_then_runs(tmp_path):
+    session, state, client, key = _sim_session(tmp_path)
+    main = U.render_regions(session)["main"]
+    assert 'data-action="sim_ask"' in main and "Check with the field solver" in main
+    U.handle(session, {"action": "sim_ask", "key": key}, FakeUi())
+    assert session.panel == "confirm_sim" and "1 API call" in session.notice
+    assert [c for c in client.calls if c[0] == "submit_job"] == []
+    U.handle(session, {"action": "sim_run", "key": key}, FakeUi())
+    assert len([c for c in client.calls if c[0] == "submit_job"]) == 1
+
+
+def test_a_queued_free_run_shows_its_place_the_reason_and_go_pro(tmp_path):
+    session, state, client, key = _sim_session(tmp_path)
+    U.handle(session, {"action": "sim_run", "key": key}, FakeUi())
+    html = U.run_panel(state, key, True)
+    assert "Waiting in the free queue" in html and "share rftools.io" in html
+    assert "pricing/?src=kicad_queue" in html and "Go Pro" in html
+    state.sim_apply(state.sim_read(state.sim_poll_targets()))  # #3 of 5
+    html = U.run_panel(state, key, True)
+    assert "<b>#3</b> of 5 in the free queue" in html and "Go Pro" in html
+
+
+def test_a_paid_run_shows_no_queue(tmp_path):
+    session, state, client, key = _sim_session(tmp_path, paid=True)
+    U.handle(session, {"action": "sim_run", "key": key}, FakeUi())
+    html = U.run_panel(state, key, True)
+    assert "Starting the run…" in html and "queue" not in html and "Go Pro" not in html
+
+
+def test_go_pro_opens_pricing_and_the_run_keeps_waiting(tmp_path):
+    session, state, client, key = _sim_session(tmp_path)
+    ui = FakeUi()
+    U.handle(session, {"action": "sim_run", "key": key}, ui)
+    U.handle(session, {"action": "open", "href": "https://rftools.io/pricing/?src=kicad_queue"}, ui)
+    assert ui.opened == ["https://rftools.io/pricing/?src=kicad_queue"]
+    assert state.sim_poll_targets()
+
+
+def test_a_tick_replaces_only_its_run_panel(tmp_path):
+    session, state, client, key = _sim_session(tmp_path)
+    U.handle(session, {"action": "sim_run", "key": key}, FakeUi())
+    changed = state.sim_apply(state.sim_read(state.sim_poll_targets()))
+    script = U.poll_script(session, changed)
+    assert script.startswith("rftoolsPanels(") and "rftoolsUpdate" not in script
+
+
+def test_a_finished_run_shows_the_solver_beside_the_formula_and_writes(tmp_path):
+    session, state, client, key = _sim_session(tmp_path)
+    U.handle(session, {"action": "sim_run", "key": key}, FakeUi())
+    for _ in range(3):
+        state.sim_apply(state.sim_read(state.sim_poll_targets()))
+    main = U.render_regions(session)["main"]
+    assert "Field solver: width for 50.0 Ω <b>0.318 mm</b> (class now 0.200 mm)" in main
+    assert 'data-action="sim_write"' in main
+
+
+def test_cancel_says_the_run_continues(tmp_path):
+    session, state, client, key = _sim_session(tmp_path)
+    U.handle(session, {"action": "sim_run", "key": key}, FakeUi())
+    update = U.handle(session, {"action": "sim_cancel", "key": key}, FakeUi())
+    assert update.panels == (key,)
+    assert "next open the plugin" in U.run_panel(state, key, True)
+    assert state.sim_poll_targets() == []
+
+
+def test_power_delivery_answers_never_rerender_main(tmp_path):
+    from tests.test_sim_logic import pdn_state
+
+    state, client = pdn_state(tmp_path)
+    session = U.start(state)
+    session.step, session.panel = "check", None
+    main = U.render_regions(session)["main"]
+    assert "Power delivery" in main and "Simulate power delivery" in main and "U1" in main
+    for field, value in (("load", "U1"), ("current", "2"), ("ripple", "5")):
+        update = U.handle(session, {"action": "load", "name": "Power2A", "field": field,
+                                    "value": value}, FakeUi())
+        assert "main" not in update.regions
+    assert state.load_answer("Power2A", "current") == "2"

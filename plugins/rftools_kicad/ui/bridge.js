@@ -44,6 +44,8 @@
       message.on = el.checked;
     } else if (message.action === "grid" || message.action === "rise") {
       message.text = el.value;
+    } else if (el.value !== undefined) {
+      message.value = el.value;
     }
     return message;
   }
@@ -102,6 +104,17 @@
     for (var name in regions) {
       var node = document.getElementById("r-" + name);
       if (node) node.innerHTML = regions[name];
+    }
+  };
+
+  // Run panels (simulations): replaced alone on each poll, so a field being
+  // typed in elsewhere keeps its text and focus.
+  window.rftoolsPanels = function (panels) {
+    for (var key in panels) {
+      var nodes = document.querySelectorAll("[data-run-panel]");
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].getAttribute("data-run-panel") === key) nodes[i].outerHTML = panels[key];
+      }
     }
   };
 

@@ -45,7 +45,7 @@ STEP_LABELS = {"layers": "Layer model", "check": "Check board", "classes": "Net 
                "results": "Results"}
 REGIONS = ("header", "main", "footer", "panel")
 #: None, or the panel shown over the window.
-PANELS = ("key", "confirm_run", "write", "restore", "values", "notice")
+PANELS = ("key", "confirm_run", "write", "restore", "values", "notice", "confirm_sim")
 
 _FONTS = (
     ("Instrument Sans", "InstrumentSans-latin-wght.woff2", "400 700"),
@@ -67,6 +67,8 @@ class Session:
     notice_error: bool = False
     #: The netclasses.Preview a write, restore or values panel shows.
     preview: Any = None
+    #: The simulation a confirm_sim panel would start (openspec kicad-simulations).
+    sim_key: str = ""
 
 
 def e(value: Any) -> str:
@@ -380,7 +382,10 @@ def _check(session: Session, controls: bool) -> str:
         )
         parts.append(f'<div class="panel form-row asks"><b>Needed:</b>{asks}</div>')
     parts.append(_check_answers(state))
+    if state.sim_message:
+        parts.append(f'<div class="callout">{e(state.sim_message)}</div>')
     parts.append(_findings(state, controls))
+    parts.append(_power_delivery(state, controls))
     plan = state.check_plan_cache
     notes = list(plan.notes) if plan is not None else []
     if notes:
@@ -440,6 +445,14 @@ def _finding(f: Any, state: DialogState, controls: bool) -> str:
             actions.append(f'<button type="button" class="btn primary" data-action="check_write" '
                            f'data-id="{e(f.id)}">Write to {e(f.netclass)}…</button>')
     notes = "".join(f"<li>{e(n)}</li>" for n in f.notes)
+    sim = ""
+    if f.kind == "impedance" and f.verdict != "not-checked":
+        key, _, _, why = state.fs_job(f.id)
+        if key and controls and not state.check_stale:
+            actions.append(f'<button type="button" class="btn" data-action="sim_ask" '
+                           f'data-key="{e(key)}">Check with the field solver</button>')
+        if key:
+            sim = run_panel(state, key, controls, beside=_beside(state, f))
     return (
         f'<article class="panel finding {e(f.verdict)}">'
         f'<div class="what"><span class="eyebrow">{e(f.kind.replace("-", " "))}</span>'
@@ -450,8 +463,154 @@ def _finding(f: Any, state: DialogState, controls: bool) -> str:
         + (f'<ul class="fnotes">{notes}</ul>' if notes else "")
         + (f'<div class="meta">{e(f.formula)}</div>' if f.formula else "")
         + (f'<div class="actions">{"".join(actions)}</div>' if actions else "")
+        + sim
         + "</article>"
     )
+
+
+# ── Simulations (openspec kicad-simulations) ─────────────────────────────────
+
+
+def _beside(state: DialogState, finding: Any) -> str:
+    """What the solver's value is shown beside: the formula's fix, else the class's value."""
+    if finding.write_mm is not None:
+        return f"formula {float(finding.write_mm):.3f} mm"
+    plan = state.check_plan_cache
+    target = plan.targets.get(finding.id) if plan is not None else None
+    if target is not None and target.present_mm is not None:
+        return f"class now {float(target.present_mm):.3f} mm"
+    return ""
+
+
+def run_panel(state: DialogState, key: str, controls: bool, beside: str = "") -> str:
+    """One simulation's panel, by its state (D4); replaced alone on each poll."""
+    from rftools_kicad.dialog_logic import FREE_QUEUE_TEXT, GO_PRO_URL
+
+    entry = state.sims.get(key)
+    body = ""
+    if entry:
+        status = entry.get("status")
+        cancel = (f'<button type="button" class="btn ghost" data-action="sim_cancel" '
+                  f'data-key="{e(key)}">Cancel</button>' if controls else "")
+        if status == "refused":
+            body = f'<div class="callout warn">{e(entry.get("error"))}</div>'
+        elif status in ("queued", "submitting", "processing") and entry.get("watching") is False:
+            body = ('<p class="note">Running on rftools.io; its call is spent. The result will '
+                    "appear here when you next open the plugin.</p>")
+        elif status in ("queued", "submitting"):
+            if entry.get("paid"):
+                body = f'<p class="run">Starting the run…</p>{cancel}'
+            else:
+                pos, total = entry.get("queuePosition"), entry.get("queueTotal")
+                head = (f"<b>#{e(pos)}</b> of {e(total)} in the free queue"
+                        if isinstance(pos, int) and pos > 1 and total else
+                        "Waiting in the free queue")
+                pro = (f' <a href="#" class="go-pro" data-action="open" data-href="{GO_PRO_URL}">'
+                       "Go Pro →</a>" if controls else "")
+                body = (f'<p class="run queue">{head} · {e(FREE_QUEUE_TEXT)}{pro}</p>{cancel}')
+        elif status == "processing":
+            stage = f" ({e(entry.get('stage'))})" if entry.get("stage") else ""
+            body = f'<p class="run">Running…{stage}</p>{cancel}'
+        elif status == "completed" and entry.get("summary"):
+            body = _sim_result(state, key, entry, controls, beside)
+        elif status in ("failed", "expired"):
+            body = f'<div class="callout warn">{e(entry.get("error"))}</div>'
+    return f'<div class="run-panel" data-run-panel="{e(key)}">{body}</div>'
+
+
+def _sim_result(state: DialogState, key: str, entry: dict, controls: bool,
+                beside: str) -> str:
+    from rftools_kicad.simulations import FIELD_SOLVER, hz_text
+
+    s, meta = entry["summary"], entry.get("meta") or {}
+    stale = state.sim_stale(key)
+    when = f'<span class="note">{e(entry.get("date"))}' + (
+        " · made for the board's old values" if stale else "") + "</span>"
+    notes = "".join(f"<li>{e(n)}</li>" for n in s.get("notes") or ())
+    notes = f'<ul class="fnotes">{notes}</ul>' if notes else ""
+    if entry.get("kind") == FIELD_SOLVER:
+        what = "gap" if meta.get("solveFor") == "spacing" else "width"
+        value = s.get("value_mm")
+        line = (f"Field solver: {what} for {e(meta.get('target'))} Ω "
+                f"<b>{value:.3f} mm</b>" if value is not None else "Field solver: no solution")
+        if beside and value is not None:
+            line += f" ({e(beside)})"
+        facts = []
+        if s.get("achieved") is not None:
+            facts.append(f"{s['achieved']:.2f} Ω")
+        if s.get("eps") is not None:
+            facts.append(f"εeff {s['eps']:.3f}")
+        if s.get("loss") is not None:
+            facts.append(f"{s['loss']:.2f} dB/m at {hz_text(s.get('frequency'))}")
+        if s.get("uncertainty"):
+            facts.append(f"±{s['uncertainty'] * 100:.2g} %")
+        gap = (f'<p class="note">Keep {s["cpwGap"]:.3f} mm to the ground pour: the solve '
+               "widened the track between fixed grounds.</p>" if s.get("cpwGap") else "")
+        write = ""
+        if controls and not stale and value is not None and s.get("reachable", True):
+            netclass = key.split(":")[1]
+            write = (f'<button type="button" class="btn primary" data-action="sim_write" '
+                     f'data-key="{e(key)}">Write to {e(netclass)}…</button>')
+        return (f'<div class="sim-result"><p>{line}</p><p class="note">{e(" · ".join(facts))}'
+                f"</p>{gap}{notes}<div class=\"actions\">{write}</div>{when}</div>")
+    verdict = (f"Target {s.get('target', 0):.3g} mΩ met across the band" if s.get("passes") else
+               f"Target {s.get('target', 0):.3g} mΩ not met: worst "
+               f"+{(s.get('violation') or 0):.1f} dB at {hz_text(s.get('worstHz'))}")
+    caps = ", ".join(s.get("caps") or ()) or "no capacitors"
+    return (f'<div class="sim-result"><p><b>{e(verdict)}</b></p>'
+            f'<p>Recommended decoupling: {e(caps)}</p>{s.get("plot") or ""}{notes}{when}</div>')
+
+
+def _power_delivery(state: DialogState, controls: bool) -> str:
+    """The power classes with a supply voltage: their questions, run and result (D3)."""
+    from rftools_kicad.simulations import plane_pairs
+
+    classes = state.pdn_classes()
+    if not classes:
+        return ""
+    pairs = plane_pairs(state.model)
+    choices = state.footprint_choices()
+    rows = []
+    for name, why in classes:
+        key = f"pdn:{name}"
+        base = f'data-action="load" data-name="{e(name)}"'
+        if why:
+            rows.append(f'<article class="panel finding"><div class="title">{e(name)}: '
+                        f'{e(why)}</div></article>')
+            continue
+        load = state.load_answer(name, "load")
+        options = '<option value="">Choose the load…</option>' + "".join(
+            f'<option value="{e(f.reference)}"{" selected" if f.reference == load else ""}>'
+            f"{e(f.reference)}</option>" for f in choices)
+        default = state.pdn_pair(name)
+        chosen = state.load_answer(name, "pair") or ("|".join(default) if default else "")
+        pair_options = "".join(
+            f'<option value="{e(u)}|{e(lo)}"{" selected" if f"{u}|{lo}" == chosen else ""}>'
+            f"{e(u)} / {e(lo)} ({sep * 1e3:.3f} mm)</option>" for u, lo, sep in pairs)
+        inputs = (
+            f'<label class="check">Load <select {base} data-field="load">{options}</select></label>'
+            f'<button type="button" class="btn" data-action="use_selection" data-name="{e(name)}">'
+            "Use selection</button>"
+            f'<label class="check">Transient current <input type="text" class="num" {base} '
+            f'data-field="current" value="{e(state.load_answer(name, "current"))}" '
+            f'aria-label="{e(name)}: transient current"> A</label>'
+            f'<label class="check">Ripple <input type="text" class="num" {base} '
+            'data-field="ripple" '
+            f'value="{e(state.load_answer(name, "ripple", "5"))}" '
+            f'aria-label="{e(name)}: allowed ripple"> %</label>'
+            f'<label class="check">Planes <select {base} data-field="pair">{pair_options}</select>'
+            "</label>"
+        ) if controls else ""
+        run = (f'<button type="button" class="btn primary" data-action="sim_ask" '
+               f'data-key="{e(key)}">Simulate power delivery</button>' if controls else "")
+        voltage = e(state.forms[name].voltage)
+        rows.append(
+            f'<article class="panel finding"><div class="what"><span class="eyebrow">power '
+            f'delivery</span></div><div class="title">{e(name)} ({voltage} V)</div>'
+            f'<div class="form-row pdn">{inputs}</div><div class="actions">{run}</div>'
+            f"{run_panel(state, key, controls)}</article>"
+        )
+    return '<div class="head"><h2>Power delivery</h2></div>' + "".join(rows)
 
 
 def _classes(session: Session, controls: bool) -> str:
@@ -701,6 +860,14 @@ def _panel(session: Session) -> str:
             '<button type="button" class="btn primary" data-action="run_confirmed">Run now'
             "</button></div>"
         )
+    elif kind == "confirm_sim":
+        body = (
+            f'<div class="sh"><h2>Run the simulation</h2><p>{e(session.notice)}</p></div>'
+            '<div class="sf"><span class="spacer"></span>'
+            '<button type="button" class="btn ghost" data-action="close_panel">Cancel</button>'
+            f'<button type="button" class="btn primary" data-action="sim_run" '
+            f'data-key="{e(session.sim_key)}">Run</button></div>'
+        )
     elif kind in ("write", "restore", "values"):
         body = _preview_panel(session)
     else:  # notice
@@ -856,6 +1023,8 @@ class Update:
     #: Class-form boxes whose state the plugin changed: ``(class, field, on)``.
     #: They are set in place, so a field being typed in is never re-rendered.
     checks: tuple = ()
+    #: Run panels to replace alone (openspec kicad-simulations, D4).
+    panels: tuple = ()
 
 
 ALL = REGIONS
@@ -1098,6 +1267,56 @@ def _check_write(session: Session, message: Any, ui: UiPort) -> Update:
     return _show_preview(session, preview, reason, panel="write")
 
 
+def _sim_ask(session: Session, message: Any, ui: UiPort) -> Update:
+    """A simulation's cost and wait, before anything is submitted (spec: "before it starts")."""
+    key = str(message.get("key") or "")
+    text, why = session.state.sim_estimate(key)
+    if text is None:
+        return _notice(session, why or "This simulation cannot run.", error=True)
+    session.panel, session.notice, session.notice_error = "confirm_sim", text, False
+    session.sim_key, session.preview = key, None
+    return Update(("panel",))
+
+
+def _sim_run(session: Session, message: Any, ui: UiPort) -> Update:
+    key = str(message.get("key") or session.sim_key)
+    session.panel, session.sim_key = None, ""
+    session.state.sim_message = ""
+    said = session.state.sim_start(key)
+    if said != "Submitted.":
+        session.state.sim_message = said
+    return Update(("main", "header", "panel"))
+
+
+def _sim_cancel(session: Session, message: Any, ui: UiPort) -> Update:
+    key = str(message.get("key") or "")
+    session.state.sim_cancel(key)
+    return Update(panels=(key,))
+
+
+def _sim_write(session: Session, message: Any, ui: UiPort) -> Update:
+    preview, reason = session.state.sim_preview(str(message.get("key") or ""))
+    return _show_preview(session, preview, reason, panel="write")
+
+
+def _load(session: Session, message: Any, ui: UiPort) -> Update:
+    """A power delivery answer: load, current, ripple or plane pair (kept per project)."""
+    name, field = str(message.get("name") or ""), str(message.get("field") or "")
+    if name in session.state.forms and field in ("load", "current", "ripple", "pair"):
+        session.state.set_load(name, **{field: str(message.get("value") or "")})
+    return Update(())
+
+
+def _use_selection(session: Session, message: Any, ui: UiPort) -> Update:
+    session.state.sim_message = session.state.use_selection(str(message.get("name") or ""))
+    return Update(("main",))
+
+
+def poll_script(session: Session, keys: Sequence) -> str:
+    """The script that replaces only the run panels of *keys* (a tick of the poller)."""
+    return update_script(session, (), panels=tuple(keys))
+
+
 def _close_panel(session: Session, message: Any, ui: UiPort) -> Update:
     session.panel, session.notice, session.notice_error, session.preview = None, "", False, None
     return Update(("panel",))
@@ -1124,6 +1343,8 @@ _ACTIONS = {
     "write": _write, "restore": _restore, "confirm": _confirm, "copy_values": _copy_values,
     "close_panel": _close_panel, "open": _open, "close": _close,
     "check_run": _check_run, "check_show": _check_show, "check_write": _check_write,
+    "sim_ask": _sim_ask, "sim_run": _sim_run, "sim_cancel": _sim_cancel,
+    "sim_write": _sim_write, "load": _load, "use_selection": _use_selection,
 }
 
 
@@ -1149,16 +1370,34 @@ def reply(session: Session, raw: str, ui: UiPort) -> Reply:
     update = handle(session, message, ui)
     if update.close:
         return Reply(close=True)
-    if not update.regions and not update.checks:
+    if not update.regions and not update.checks and not update.panels:
         return Reply()
-    return Reply(script=update_script(session, update.regions, update.checks))
+    return Reply(script=update_script(session, update.regions, update.checks, update.panels))
 
 
-def update_script(session: Session, names: Sequence[str], checks: Sequence = ()) -> str:
+def update_script(session: Session, names: Sequence[str], checks: Sequence = (),
+                  panels: Sequence = ()) -> str:
     """The script that replaces regions *names* with their current HTML, then sets
     the class-form boxes in *checks* (``(class, field, on)``) in place."""
-    regions = render_regions(session)
-    script = f"rftoolsUpdate({json.dumps({name: regions[name] for name in names})});"
+    script = ""
+    if names:
+        regions = render_regions(session)
+        script = f"rftoolsUpdate({json.dumps({name: regions[name] for name in names})});"
     if checks:
         script += f"rftoolsChecks({json.dumps([list(c) for c in checks])});"
+    if panels:
+        state = session.state
+        html = {key: run_panel(state, key, True, beside=_beside_for(state, key))
+                for key in panels}
+        key_text = session.state.services.settings.api_key
+        if key_text:
+            html = {k: redact(v, (key_text,)) for k, v in html.items()}
+        script += f"rftoolsPanels({json.dumps(html)});"
     return script
+
+
+def _beside_for(state: DialogState, key: str) -> str:
+    for f in state.check_findings:
+        if f.kind == "impedance" and state.fs_job(f.id)[0] == key:
+            return _beside(state, f)
+    return ""

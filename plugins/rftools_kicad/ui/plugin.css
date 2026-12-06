@@ -173,3 +173,16 @@ details.also label { display: flex; gap: 6px; align-items: center; font: 12.5px 
 .answers > summary { padding: 12px 16px; }
 .passed .finding { margin-top: 8px; }
 .asks { gap: 16px; }
+
+/* Simulations (openspec kicad-simulations). */
+.run-panel:empty { display: none; }
+.run-panel { border-top: 1px dashed var(--border); padding-top: 8px; margin-top: 4px; display: flex; flex-direction: column; gap: 6px; }
+.run-panel .run { margin: 0; font-size: 13.5px; }
+.run-panel .queue b { font-family: var(--num); }
+.run-panel .go-pro { color: var(--primary-text); font-weight: 600; white-space: nowrap; }
+.sim-result p { margin: 0; }
+.pdn-plot { width: 100%; max-width: 560px; height: auto; }
+.pdn-plot .z { stroke: var(--primary); stroke-width: 1.6; }
+.pdn-plot .target { stroke: var(--warn); stroke-width: 1.2; stroke-dasharray: 4 3; }
+.pdn-plot .ax { fill: var(--muted-foreground); font: 10px var(--num); }
+.form-row.pdn { padding: 4px 0; gap: 14px; }

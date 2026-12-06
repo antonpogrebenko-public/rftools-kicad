@@ -284,7 +284,9 @@ class DialogState:
         self._footprints: list | None = None
         project = self._project_key()
         for key, entry in self.check_store.simulations(project).items():
-            self.sims[key] = dict(entry)
+            entry = dict(entry)
+            entry.pop("watching", None)  # a run cancelled last time is read again now (D4)
+            self.sims[key] = entry
         self.loads: dict = self.check_store.loads(project)
 
     # ── (a) The layer model ──────────────────────────────────────────────────
@@ -1354,7 +1356,8 @@ class DialogState:
     def sim_poll_targets(self) -> list:
         """``(key, job id)`` for each run still waiting or running."""
         return [(k, e["jobId"]) for k, e in self.sims.items()
-                if e.get("jobId") and e.get("status") in ("queued", "processing", "submitting")]
+                if e.get("jobId") and e.get("watching", True) is not False
+                and e.get("status") in ("queued", "processing", "submitting")]
 
     def sim_read(self, targets: list) -> list:
         """Read each run (``GET /jobs/{id}``, never metered) and a finished one's result.
