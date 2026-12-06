@@ -102,6 +102,22 @@ Run 2026-12-06 on macOS (below). Needs the board-check endpoint live (backend) a
 |---|---|---|---|---|---|---|---|
 | 2026-12-06 | macOS | 10.0.8 | 0.5.0 from the custom repository | 1 (9,974 → 9,973 left) | yes: the six above, worst first. Before the run the board read gave the via F.Cu–B.Cu on HS (0.885 mm stub) and Clock/Z50 at 0.15 mm for 38 mm | Show selected the CLK and RF1 tracks; Power2A 0.5 → 1.024 mm written (applied), the findings then marked as the old values; restore 1.024 → 0.5 mm applied | Through 0.5.0's own code (`DialogState.run_board_check`, `show_on_board`, `check_preview`/`apply`, `restore_preview`) over KiCad's IPC socket, on the founder's key; the founder updated the plugin and opened the board. The window itself was not exercised in this pass. |
 
+## Simulations (openspec kicad-simulations 6.6)
+
+Not yet run. On `golden/boards/rftools-golden-check` (it has U1, a bare load, for power delivery), with plugin 0.6.0:
+
+1. **Field solver.** Check the board with Z50's target at 50 Ω. On Z50's impedance finding press **Check with the field solver**.
+   - The confirmation states 1 call (plus credits on a paid plan) and the wait.
+   - After Run, the panel shows the free queue (place, reason, Go Pro) or "Starting the run…", then the result: the solved width beside the formula's 0.306 mm.
+   - **Write to Z50…** writes it; Restore puts 0.2 mm back.
+2. **Power delivery.** Give Power2A 5 V. In Power delivery choose U1 from the list, then once with **Use selection** after selecting U1 in the PCB editor. Enter 2 A and the default 5 %. Run.
+   - The result lists the recommended capacitors and says whether 125 mΩ is met, with the plot.
+3. **Cancel and resume.** Start a run and press Cancel while it waits. The panel says the run continues. Close and reopen the plugin: the result is there with no new call.
+4. **The window stays usable** while a run waits: type in a field, and the text and cursor stay put through the updates.
+
+| Date | Platform | KiCad | Plugin | Field solver (width, Ω) | Power delivery (verdict, capacitors) | Cancel / resume | Calls and credits | Notes |
+|---|---|---|---|---|---|---|---|---|
+
 ## Install from the custom repository (task 6.2)
 
 Not yet run. KiCad 10.0.7 (6 October 2026) and 10.0.8 carry the net-class fix, so step 3's write can be tried on either. On at least two platforms (one Windows or macOS, one Linux), with the interpreter left at KiCad's default:

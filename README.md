@@ -9,7 +9,8 @@ A KiCad 10 plugin that reads the open board's stackup and net classes and works 
   - the **rftools thermal model (board-specific)** width, for the board's thickness and the copper plane nearest the trace. It is rftools' own steady-state model, checked against published results, and is not IPC-2152;
   - the **IPC-2152 Fig. 5-1** width, the chart IPC-2152 recommends when nothing else about the board is known: the conservative width for any conductor, not IPC-2221's chart scaled by a factor;
 - via impedance, capacitance, inductance and current capacity;
-- a one-click **board check**: impedance against its target, current capacity, voltage drop, IPC-2221 clearance for a voltage, crosstalk between neighbouring tracks and via stubs, listed worst first with the fix, for one API call (see [Check board](#check-board)).
+- a one-click **board check**: impedance against its target, current capacity, voltage drop, IPC-2221 clearance for a voltage, crosstalk between neighbouring tracks and via stubs, listed worst first with the fix, for one API call (see [Check board](#check-board));
+- **simulations** from the board check, run inside KiCad: the field solver on an impedance finding, and the power delivery network of a power rail (see [Simulations](#simulations)).
 
 ![The plugin's results in KiCad: impedance, target widths and gaps, and a width for a current, each with its formula reference and engine version](docs/images/kicad-plugin-results-dark.png)
 
@@ -140,6 +141,45 @@ What the check simplifies, and says on each finding it applies to:
 - a diff pair's own two halves are never checked against each other (pairs are named `…P`/`…N` or `…+`/`…-`, as KiCad names them).
 
 A check carries at most 100 items; on a larger board it says how many were left out. The supply voltages and rise times you enter are kept per project in `checks.json`, beside the settings file, with the last check's results.
+
+## Simulations
+
+From the board check, two of rftools.io's simulations run without leaving KiCad.
+
+**Check with the field solver**, on every impedance finding:
+- **The cross-section** is built from the layer model:
+  - every dielectric ply between the track and its planes, with its own thickness, εr and loss tangent;
+  - the copper;
+  - the solder mask, when outer layers are computed under it;
+  - a coplanar gap, or a pair's width and gap.
+  - On an inner layer the track's copper goes into the prepreg beside it. When KiCad does not say which ply is prepreg, the copper goes into the thinner ply, and the result says so.
+- **What it solves:** the width (a pair's gap) that meets the class's target, at 1 GHz (or 0.35 ÷ the rise time you entered).
+- **What it shows:**
+  - the solved width beside the quick formula's (or the class's present width);
+  - the impedance reached, εeff, the loss in dB/m and the solver's uncertainty.
+- **Write to *class*…** goes through the same preview, write and restore as every other write.
+- **On a coplanar line**, the solver widens the track between fixed grounds, so it also tells you the gap to keep to the ground pour.
+
+**Simulate power delivery**, for a power class with a supply voltage on a board with two planes:
+- **Read from the board:**
+  - the board's size, from its outline (a non-rectangular outline is simulated as its bounding rectangle);
+  - the plane pair: the plane carrying the rail's own pour and its nearest neighbour, or the closest pair (you can choose another);
+  - the load's position.
+- **You choose:** the load, from the board's footprints (ICs first) or with **Use selection** after selecting it in KiCad; the transient current; and the allowed ripple (5 % unless you set it).
+- **The target impedance** is supply voltage × ripple ÷ current.
+- **What it shows:**
+  - the decoupling the tool recommends;
+  - whether the target is met across the band, and where it is not;
+  - an impedance plot.
+
+**Running one:**
+- **Before it runs**, the plugin says what it costs and how long it should take. On every plan that is 1 API call. A paid plan also spends the credits the estimate states, usually 1. The estimate itself is free.
+- **On the free plan**, runs share rftools.io's simulation servers and wait their turn. While yours waits, the plugin shows its place in the queue (#3 of 5) and a **Go Pro →** link for anyone who would rather not share and wait.
+- **On a paid plan**, the run starts at once, though a paid server takes about 30 seconds to start.
+- **The window stays usable while a run waits:** its status is read in the background (reading it is free) and only its panel is redrawn.
+- **Cancel** stops the waiting, not the run: its call is spent, and its result appears when you next open the plugin on that project.
+- **Results** are kept per project in `checks.json` with their date, and are marked when the board has changed since.
+- **Sent:** only numbers and the tools' own settings (structure, planes, target), never a net, class, layer or footprint name. The result is fetched from rftools.io's results storage without your key.
 
 ## What a run costs
 
