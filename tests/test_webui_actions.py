@@ -483,3 +483,11 @@ def test_power_delivery_answers_never_rerender_main(tmp_path):
                                     "value": value}, FakeUi())
         assert "main" not in update.regions
     assert state.load_answer("Power2A", "current") == "2"
+
+
+def test_no_second_run_is_offered_while_one_waits(tmp_path):
+    session, state, client, key = _sim_session(tmp_path)
+    U.handle(session, {"action": "sim_run", "key": key}, FakeUi())
+    assert 'data-action="sim_ask"' not in U.render_regions(session)["main"]
+    U.handle(session, {"action": "sim_cancel", "key": key}, FakeUi())
+    assert 'data-action="sim_ask"' in U.render_regions(session)["main"]

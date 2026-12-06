@@ -448,7 +448,7 @@ def _finding(f: Any, state: DialogState, controls: bool) -> str:
     sim = ""
     if f.kind == "impedance" and f.verdict != "not-checked":
         key, _, _, why = state.fs_job(f.id)
-        if key and controls and not state.check_stale:
+        if key and controls and not state.check_stale and not _running(state, key):
             actions.append(f'<button type="button" class="btn" data-action="sim_ask" '
                            f'data-key="{e(key)}">Check with the field solver</button>')
         if key:
@@ -469,6 +469,11 @@ def _finding(f: Any, state: DialogState, controls: bool) -> str:
 
 
 # ── Simulations (openspec kicad-simulations) ─────────────────────────────────
+
+
+def _running(state: DialogState, key: str) -> bool:
+    """A run of *key* is waiting or running in this window: no second one is offered."""
+    return any(k == key for k, _ in state.sim_poll_targets())
 
 
 def _beside(state: DialogState, finding: Any) -> str:
@@ -602,7 +607,8 @@ def _power_delivery(state: DialogState, controls: bool) -> str:
             "</label>"
         ) if controls else ""
         run = (f'<button type="button" class="btn primary" data-action="sim_ask" '
-               f'data-key="{e(key)}">Simulate power delivery</button>' if controls else "")
+               f'data-key="{e(key)}">Simulate power delivery</button>'
+               if controls and not _running(state, key) else "")
         voltage = e(state.forms[name].voltage)
         rows.append(
             f'<article class="panel finding"><div class="what"><span class="eyebrow">power '
