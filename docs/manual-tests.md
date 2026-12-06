@@ -104,7 +104,7 @@ Run 2026-12-06 on macOS (below). Needs the board-check endpoint live (backend) a
 
 ## Simulations (openspec kicad-simulations 6.6)
 
-Not yet run. On `golden/boards/rftools-golden-check` (it has U1, a bare load, for power delivery), with plugin 0.6.0:
+Run 2026-12-06 (below). On `golden/boards/rftools-golden-check` (it has U1, a bare load, for power delivery), with plugin 0.6.0:
 
 1. **Field solver.** Check the board with Z50's target at 50 Ω. On Z50's impedance finding press **Check with the field solver**.
    - The confirmation states 1 call (plus credits on a paid plan) and the wait.
@@ -117,6 +117,7 @@ Not yet run. On `golden/boards/rftools-golden-check` (it has U1, a bare load, fo
 
 | Date | Platform | KiCad | Plugin | Field solver (width, Ω) | Power delivery (verdict, capacitors) | Cancel / resume | Calls and credits | Notes |
 |---|---|---|---|---|---|---|---|---|
+| 2026-12-06 | macOS | 10.0.8 | branch kicad-simulations (0.6.0), not installed | 0.306 mm at 49.99 Ω, εeff 3.17, 4.94 dB/m (formula 0.306 mm); paid lane, queued, processing, done in 10 s; written to Z50 and restored | 125 mΩ target (5 V, 5 %, 2 A) not met by 0.77 dB at 547 MHz; 26 × 1 nF, 2 × 10 nF, 1 × 100 nF, 1 × 10 µF; plot drawn; 40 s | the run continued after Cancel; a freshly opened state picked it up and fetched the result with no new call | 3 calls (board check, field solver, power delivery: 9,973 → 9,970) and the paid lane's credits | Through the plugin's own code (`DialogState.sim_*`) over KiCad's IPC socket, on the founder's key (API plan); the founder reopened the board. U1 was read from the board. The default plane pair was F.Cu / In1.Cu because the adjacency guess counts every layer as a plane; fixed so that guess uses inner layers. The window itself was not pressed by hand. |
 
 ## Install from the custom repository (task 6.2)
 
