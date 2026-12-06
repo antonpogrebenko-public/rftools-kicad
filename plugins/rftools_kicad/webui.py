@@ -489,7 +489,13 @@ def _beside(state: DialogState, finding: Any) -> str:
 
 def run_panel(state: DialogState, key: str, controls: bool, beside: str = "") -> str:
     """One simulation's panel, by its state (D4); replaced alone on each poll."""
-    from rftools_kicad.dialog_logic import FREE_QUEUE_TEXT, GO_PRO_URL
+    from rftools_kicad.dialog_logic import (
+        FREE_QUEUE_TEXT,
+        GO_PRO_URL,
+        STARTING_TEXT,
+        run_is_paid,
+        waits_behind_others,
+    )
 
     entry = state.sims.get(key)
     body = ""
@@ -503,16 +509,16 @@ def run_panel(state: DialogState, key: str, controls: bool, beside: str = "") ->
             body = ('<p class="note">Running on rftools.io; its call is spent. The result will '
                     "appear here when you next open the plugin.</p>")
         elif status in ("queued", "submitting"):
-            if entry.get("paid"):
+            if run_is_paid(entry):
                 body = f'<p class="run">Starting the run…</p>{cancel}'
-            else:
+            elif waits_behind_others(entry):
                 pos, total = entry.get("queuePosition"), entry.get("queueTotal")
-                head = (f"<b>#{e(pos)}</b> of {e(total)} in the free queue"
-                        if isinstance(pos, int) and pos > 1 and total else
-                        "Waiting in the free queue")
+                head = f"<b>#{e(pos)}</b> of {e(total or pos)} in the free queue"
                 pro = (f' <a href="#" class="go-pro" data-action="open" data-href="{GO_PRO_URL}">'
                        "Go Pro →</a>" if controls else "")
                 body = (f'<p class="run queue">{head} · {e(FREE_QUEUE_TEXT)}{pro}</p>{cancel}')
+            else:
+                body = f'<p class="run">{e(STARTING_TEXT)}</p>{cancel}'
         elif status == "processing":
             stage = f" ({e(entry.get('stage'))})" if entry.get("stage") else ""
             body = f'<p class="run">Running…{stage}</p>{cancel}'

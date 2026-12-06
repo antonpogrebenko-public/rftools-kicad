@@ -217,9 +217,13 @@ def test_the_native_window_runs_a_field_solver_and_lists_it(app, tmp_path, monke
         window.on_field_solver(None)
         assert len([c for c in client.calls if c[0] == "submit_job"]) == 1
         assert window.sims_list.GetItemCount() == 1
-        assert "free queue" in window.sims_list.GetItemText(0, 1)
+        assert window.sims_list.GetItemText(0, 1) == "Waiting to start…"
+        assert not window.go_pro_button.IsShown()
+        state.sim_apply(state.sim_read(state.sim_poll_targets()))  # #3 of 5
+        window._fill_sims()
+        assert window.sims_list.GetItemText(0, 1).startswith("#3 of 5 in the free queue")
         assert window.go_pro_button.IsShown()
-        for _ in range(3):
+        for _ in range(2):
             state.sim_apply(state.sim_read(state.sim_poll_targets()))
         window._fill_sims()
         assert window.sims_list.GetItemText(0, 1).startswith("width for 50.0 Ω: 0.318 mm")

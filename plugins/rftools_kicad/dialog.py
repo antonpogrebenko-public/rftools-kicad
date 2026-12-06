@@ -754,19 +754,24 @@ def _sim_label(key: str) -> str:
 
 def _sim_text(state: DialogState, key: str, entry: dict) -> tuple:
     """``(status or result text, whether it waits in the free queue)``."""
-    from rftools_kicad.dialog_logic import FREE_QUEUE_TEXT
+    from rftools_kicad.dialog_logic import (
+        FREE_QUEUE_TEXT,
+        STARTING_TEXT,
+        run_is_paid,
+        waits_behind_others,
+    )
     from rftools_kicad.simulations import FIELD_SOLVER, hz_text
 
     status = entry.get("status")
     if status in ("queued", "submitting", "processing") and entry.get("watching") is False:
         return "Running on rftools.io; the result appears when you next open the plugin.", False
     if status in ("queued", "submitting"):
-        if entry.get("paid"):
+        if run_is_paid(entry):
             return "Starting the run…", False
+        if not waits_behind_others(entry):
+            return STARTING_TEXT, False
         pos, total = entry.get("queuePosition"), entry.get("queueTotal")
-        head = (f"#{pos} of {total} in the free queue" if isinstance(pos, int) and pos > 1
-                and total else "Waiting in the free queue")
-        return f"{head}. {FREE_QUEUE_TEXT} Go Pro →", True
+        return f"#{pos} of {total or pos} in the free queue. {FREE_QUEUE_TEXT} Go Pro →", True
     if status == "processing":
         return "Running…", False
     if status == "completed" and entry.get("summary"):

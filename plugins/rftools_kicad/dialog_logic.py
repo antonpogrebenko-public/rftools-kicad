@@ -1479,7 +1479,25 @@ class DialogState:
 
 #: The free queue's explanation and the way past it (openspec kicad-simulations, D4).
 FREE_QUEUE_TEXT = ("Free plans share rftools.io's simulation servers, so runs wait their turn. "
-                   "Don't want to share and wait?")
+                   "Pro runs on its own 4-vCPU servers, with larger runs and more modes.")
+#: A free run with nobody ahead usually starts within seconds (D8): no offer then.
+STARTING_TEXT = "Waiting to start…"
+
+
+def run_is_paid(entry: dict) -> bool:
+    """Whether a run is on a paid lane: the run's own ``lane`` once the service has
+    reported it, the account's plan at submission until then (D8)."""
+    lane = str(entry.get("lane") or "").lower()
+    if lane in ("paid", "gpu"):
+        return True
+    if lane == "free":
+        return False
+    return bool(entry.get("paid"))
+
+
+def waits_behind_others(entry: dict) -> bool:
+    pos = entry.get("queuePosition")
+    return isinstance(pos, int) and not isinstance(pos, bool) and pos > 1
 GO_PRO_URL = "https://rftools.io/pricing/?src=kicad_queue"
 SIM_POLL_FAST_S, SIM_POLL_SLOW_S, SIM_POLL_FAST_FOR_S = 2.0, 5.0, 30.0
 

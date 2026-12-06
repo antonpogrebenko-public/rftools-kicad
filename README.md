@@ -174,8 +174,8 @@ From the board check, two of rftools.io's simulations run without leaving KiCad.
 
 **Running one:**
 - **Before it runs**, the plugin says what it costs and how long it should take. On every plan that is 1 API call. A paid plan also spends the credits the estimate states, usually 1. The estimate itself is free.
-- **On the free plan**, runs share rftools.io's simulation servers and wait their turn. While yours waits, the plugin shows its place in the queue (#3 of 5) and a **Go Pro →** link for anyone who would rather not share and wait.
-- **On a paid plan**, the run starts at once, though a paid server takes about 30 seconds to start.
+- **On the free plan**, runs share rftools.io's simulation servers and wait their turn. A free run usually starts within seconds ("Waiting to start…"). When yours is behind others, the plugin shows its place in the queue (#3 of 5), what Pro gives (its own 4-vCPU servers, larger runs, more modes) and a **Go Pro →** link.
+- **On a paid plan**, the run gets its own server, which takes about 30 seconds to start. The plugin reads which lane a run is on from the run itself.
 - **The window stays usable while a run waits:** its status is read in the background (reading it is free) and only its panel is redrawn.
 - **Cancel** stops the waiting, not the run: its call is spent, and its result appears when you next open the plugin on that project.
 - **Results** are kept per project in `checks.json` with their date, and are marked when the board has changed since.

@@ -419,12 +419,29 @@ def test_the_field_solver_asks_first_then_runs(tmp_path):
 def test_a_queued_free_run_shows_its_place_the_reason_and_go_pro(tmp_path):
     session, state, client, key = _sim_session(tmp_path)
     U.handle(session, {"action": "sim_run", "key": key}, FakeUi())
-    html = U.run_panel(state, key, True)
-    assert "Waiting in the free queue" in html and "share rftools.io" in html
-    assert "pricing/?src=kicad_queue" in html and "Go Pro" in html
+    html = U.run_panel(state, key, True)  # no place reported yet: nobody known ahead
+    assert "Waiting to start…" in html and "Go Pro" not in html and "share" not in html
     state.sim_apply(state.sim_read(state.sim_poll_targets()))  # #3 of 5
     html = U.run_panel(state, key, True)
-    assert "<b>#3</b> of 5 in the free queue" in html and "Go Pro" in html
+    assert "<b>#3</b> of 5 in the free queue" in html and "share rftools.io" in html
+    assert "4-vCPU servers" in html and "pricing/?src=kicad_queue" in html and "Go Pro" in html
+
+
+def test_a_free_run_at_place_one_is_about_to_start_without_an_offer(tmp_path):
+    session, state, client, key = _sim_session(tmp_path)
+    U.handle(session, {"action": "sim_run", "key": key}, FakeUi())
+    state.sims[key].update(queuePosition=1, queueTotal=1, lane="free")
+    html = U.run_panel(state, key, True)
+    assert "Waiting to start…" in html and "Go Pro" not in html
+
+
+def test_a_pro_run_whose_usage_was_not_read_follows_its_lane(tmp_path):
+    session, state, client, key = _sim_session(tmp_path)
+    state.usage = None  # the allowance read failed
+    U.handle(session, {"action": "sim_run", "key": key}, FakeUi())
+    state.sims[key].update(lane="paid", queuePosition=3, queueTotal=5)
+    html = U.run_panel(state, key, True)
+    assert "Starting the run…" in html and "queue" not in html and "Go Pro" not in html
 
 
 def test_a_paid_run_shows_no_queue(tmp_path):
