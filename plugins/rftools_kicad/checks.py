@@ -459,6 +459,28 @@ class Store:
         answers.setdefault(netclass, {})[field_name] = value
         self._write()
 
+    # Simulations (openspec kicad-simulations, D5): one entry per finding key, and
+    # the power delivery answers per class.
+
+    def simulations(self, project: str) -> dict:
+        return dict(self._data["projects"].get(project, {}).get("simulations") or {})
+
+    def save_simulation(self, project: str, key: str, entry: dict | None) -> None:
+        sims = self._project(project).setdefault("simulations", {})
+        if entry is None:
+            sims.pop(key, None)
+        else:
+            sims[key] = entry
+        self._write()
+
+    def loads(self, project: str) -> dict:
+        return dict(self._data["projects"].get(project, {}).get("loads") or {})
+
+    def save_load(self, project: str, netclass: str, field_name: str, value: str) -> None:
+        loads = self._project(project).setdefault("loads", {})
+        loads.setdefault(netclass, {})[field_name] = value
+        self._write()
+
     def last(self, project: str) -> dict | None:
         return self._data["projects"].get(project, {}).get("last")
 

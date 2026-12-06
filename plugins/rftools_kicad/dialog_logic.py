@@ -46,6 +46,7 @@ from typing import Any
 from rftools_kicad import board_geometry as G
 from rftools_kicad import checks as C
 from rftools_kicad import netclasses as N
+from rftools_kicad import simulations as SIM
 from rftools_kicad.api import Api, Figure, Refusal, normalise_usage, read_figure
 from rftools_kicad.budget import (
     FIGURE_CURRENT,
@@ -277,6 +278,14 @@ class DialogState:
                 kept = {k: str(v) for k, v in answers.items() if k in ("voltage", "rise_ns")}
                 self.forms[netclass] = replace(self.forms[netclass], **kept)
         self._load_last_check()
+        # (g) Simulations (openspec kicad-simulations): runs kept per project.
+        self.sims: dict = {}
+        self.sim_message = ""
+        self._footprints: list | None = None
+        project = self._project_key()
+        for key, entry in self.check_store.simulations(project).items():
+            self.sims[key] = dict(entry)
+        self.loads: dict = self.check_store.loads(project)
 
     # ── (a) The layer model ──────────────────────────────────────────────────
 
@@ -1145,6 +1154,312 @@ class DialogState:
             preview = replace(preview, manual=reason)
         return preview, None
 
+    # ── (g) Simulations (openspec kicad-simulations) ─────────────────────────
+
+    def _copper_by_id(self) -> dict:
+        return {c.kicad_id or c.name: c.name for c in self.model.copper}
+
+    def fs_job(self, finding_id: str) -> tuple:
+        """``(key, FieldSolverJob, write field, None)`` for an impedance finding, or
+        ``(None, None, None, why)``."""
+        plan = self.check_plan_cache or self.check_plan()
+        target = plan.targets.get(finding_id)
+        if target is None or target.kind != "impedance":
+            return None, None, None, "This finding has no impedance to check."
+        nc, form = self.netclass(target.netclass), self.forms[target.netclass]
+        pair = target.note == "pair"
+        try:
+            if pair:
+                job = SIM.field_solver_params(
+                    self.model, target.layer, width_mm=nc.mm("diff_pair_width_nm"),
+                    gap_mm=nc.mm("diff_pair_gap_nm"), target_ohm=float(form.diff_target),
+                    rise_ns=C.number(form.rise_ns))
+            else:
+                job = SIM.field_solver_params(
+                    self.model, target.layer, width_mm=nc.mm("track_width_nm"),
+                    target_ohm=float(form.impedance_target), cpw_gap_mm=C.number(form.cpw_gap),
+                    mask=self.solder_mask_cover, rise_ns=C.number(form.rise_ns))
+        except (SIM.SimulationError, TypeError, ValueError) as exc:
+            return None, None, None, str(exc)
+        key = f"fs:{target.netclass}:{target.layer}:{'pair' if pair else 'se'}"
+        return key, job, (N.DIFF_PAIR_GAP if pair else N.TRACK_WIDTH), None
+
+    def footprint_choices(self) -> list:
+        """The board's footprints for a load, ICs first (read once)."""
+        if self._footprints is None:
+            board = getattr(self.services, "board", None)
+            try:
+                self._footprints = G.footprints(board) if board is not None else []
+            except Exception as exc:  # an older KiCad, a closed board
+                log.info("Could not read the footprints (%s).", type(exc).__name__)
+                self._footprints = []
+        return self._footprints
+
+    def load_answer(self, netclass: str, field_name: str, default: str = "") -> str:
+        return str((self.loads.get(netclass) or {}).get(field_name, default))
+
+    def set_load(self, netclass: str, **values: str) -> None:
+        """A power delivery answer (load, current, ripple, plane pair), kept per project."""
+        for field_name, value in values.items():
+            self.loads.setdefault(netclass, {})[field_name] = str(value)
+            self.check_store.save_load(self._project_key(), netclass, field_name, str(value))
+
+    def use_selection(self, netclass: str) -> str:
+        board = getattr(self.services, "board", None)
+        try:
+            ref = G.selected_footprint(board) if board is not None else None
+        except Exception:
+            ref = None
+        if not ref:
+            return "Select the load's footprint in the PCB editor first."
+        self.set_load(netclass, load=ref)
+        return f"{ref} is {netclass}'s load."
+
+    def pdn_classes(self) -> list:
+        """``(class, why it cannot run or "")`` for each power class with a supply voltage."""
+        pairs = SIM.plane_pairs(self.model)
+        out = []
+        for nc in self.netclasses:
+            form = self.forms.get(nc.name)
+            if form is None or C.number(form.voltage) is None:
+                continue
+            out.append((nc.name, "" if pairs else
+                        "Power delivery needs two planes in the layer model."))
+        return out
+
+    def pdn_pair(self, netclass: str) -> tuple | None:
+        chosen = self.load_answer(netclass, "pair")
+        if chosen and "|" in chosen:
+            upper, lower = chosen.split("|", 1)
+            if any(p[:2] == (upper, lower) for p in SIM.plane_pairs(self.model)):
+                return upper, lower
+        pours: set = set()
+        board = getattr(self.services, "board", None)
+        if board is not None:
+            try:
+                zones = G.zone_layers(board, self._copper_by_id())
+                nets = [n.name for n in board.get_nets(netclass_filter=netclass)]
+                for net in nets:
+                    pours |= zones.get(net, set())
+            except Exception:
+                pass
+        return SIM.default_plane_pair(self.model, sorted(pours))
+
+    def pdn_job(self, netclass: str) -> tuple:
+        """``(key, PdnJob, None)`` or ``(None, None, why)``."""
+        form = self.forms[netclass]
+        board = getattr(self.services, "board", None)
+        if board is None:
+            return None, None, "The board cannot be read."
+        pair = self.pdn_pair(netclass)
+        if pair is None:
+            return None, None, "Power delivery needs two planes in the layer model."
+        ref = self.load_answer(netclass, "load")
+        load = next((f for f in self.footprint_choices() if f.reference == ref), None)
+        if load is None:
+            return None, None, f"Choose {netclass}'s load: a footprint, or Use selection."
+        current = C.number(self.load_answer(netclass, "current"))
+        if current is None:
+            return None, None, f"Enter {netclass}'s transient current (A)."
+        ripple = C.number(self.load_answer(netclass, "ripple", "5")) or SIM.DEFAULT_RIPPLE_PCT
+        try:
+            box = G.outline(board)
+        except Exception:
+            box = None
+        if box is None:
+            return None, None, "The board has no outline on Edge.Cuts."
+        try:
+            job = SIM.pdn_params(self.model, outline_nm=box[0], load_nm=(load.x, load.y),
+                                 pair=pair, voltage_v=C.number(form.voltage) or 0,
+                                 current_a=current, ripple_pct=ripple, rectangular=box[1])
+        except SIM.SimulationError as exc:
+            return None, None, str(exc)
+        return f"pdn:{netclass}", job, None
+
+    def _sim_job(self, key: str) -> tuple:
+        """``(job type, job object, write field, why)`` for *key* as the board is now."""
+        kind, netclass = key.split(":", 2)[:2]
+        if kind == "pdn":
+            _, job, why = self.pdn_job(netclass)
+            return SIM.PDN, job, None, why
+        plan = self.check_plan_cache or self.check_plan()
+        for finding_id in plan.targets:
+            fkey, job, field_name, why = self.fs_job(finding_id)
+            if fkey == key:
+                return SIM.FIELD_SOLVER, job, field_name, why
+        return SIM.FIELD_SOLVER, None, None, "That finding is no longer on the board."
+
+    @staticmethod
+    def _digest(params: dict) -> str:
+        import hashlib
+        import json as _json
+
+        return hashlib.sha256(_json.dumps(params, sort_keys=True).encode()).hexdigest()
+
+    def sim_estimate(self, key: str) -> tuple:
+        """``(text, None)`` stating the run's cost and wait (spec: "before it starts"),
+        or ``(None, why)``. The estimate is never charged."""
+        if not self.has_key:
+            return None, f"Set an API key first. Get a free key at {self.services.key_url}"
+        job_type, job, _, why = self._sim_job(key)
+        if job is None:
+            return None, why
+        api, error = self.api()
+        if api is None:
+            return None, error
+        estimate, refusal = api.estimate_job(job_type, job.params)
+        if refusal is not None:
+            return None, refusal.message
+        seconds = ((estimate or {}).get("turnaroundSeconds") or {}).get("estimate")
+        credits = (estimate or {}).get("credits")
+        wait = f"about {seconds:.0f} s" if isinstance(seconds, (int, float)) else "a short wait"
+        if self._paid():
+            cost = "1 API call" + (f" + {credits} credit{'' if credits == 1 else 's'}"
+                                   if credits else "")
+            return f"{cost} · {wait}.", None
+        return (f"1 API call · {wait} on rftools.io's shared free servers (longer if others "
+                "are in the queue)."), None
+
+    def _paid(self) -> bool:
+        tier = str((self.usage or {}).get("tier") or "free").lower()
+        return tier not in ("free", "", "none")
+
+    def sim_start(self, key: str) -> str:
+        """Submit the run (one metered call); returns what to tell the user."""
+        job_type, job, write_field, why = self._sim_job(key)
+        if job is None:
+            return why or "This run cannot start."
+        api, error = self.api()
+        if api is None:
+            return error or ""
+        record, refusal = api.submit_job(job_type, job.params)
+        if api.last_usage is not None:
+            fresh = {k: v for k, v in api.last_usage.items() if v is not None}
+            self.usage = {**(self.usage or {}), **fresh}
+        if refusal is not None:
+            self.sims[key] = {"key": key, "status": "refused", "error": refusal.message,
+                              "date": _now()}
+            return refusal.message
+        entry = {
+            "key": key, "kind": job_type, "jobId": str(record.get("jobId")),
+            "status": str(record.get("status") or "queued"), "started": _clock(),
+            "date": _now(), "digest": self._digest(job.params), "params": job.params,
+            "meta": _job_meta(job, write_field), "watching": True,
+            "paid": self._paid(),
+        }
+        self.sims[key] = entry
+        self.check_store.save_simulation(self._project_key(), key, _kept(entry))
+        return "Submitted."
+
+    def sim_poll_targets(self) -> list:
+        """``(key, job id)`` for each run still waiting or running."""
+        return [(k, e["jobId"]) for k, e in self.sims.items()
+                if e.get("jobId") and e.get("status") in ("queued", "processing", "submitting")]
+
+    def sim_read(self, targets: list) -> list:
+        """Read each run (``GET /jobs/{id}``, never metered) and a finished one's result.
+        Touches nothing but the API, so it may run off the UI thread."""
+        api, _ = self.api()
+        if api is None:
+            return []
+        reads = []
+        for key, job_id in targets:
+            record, refusal = api.get_job(job_id)
+            result = None
+            if record is not None and record.get("status") == "completed" and record.get(
+                    "resultUrl"):
+                result, refusal = api.fetch_result(record["resultUrl"])
+            reads.append((key, record, result, refusal))
+        return reads
+
+    def sim_apply(self, reads: list) -> list:
+        """Apply :meth:`sim_read`'s answers on the UI thread; returns the keys changed."""
+        changed = []
+        for key, record, result, refusal in reads:
+            entry = self.sims.get(key)
+            if entry is None:
+                continue
+            if record is None:
+                if refusal is not None and refusal.status == 404:
+                    entry.update(status="expired", error="rftools.io no longer has this run "
+                                 "(results are kept 30 days).")
+                else:
+                    continue  # a failed read: try again next tick
+            else:
+                status = str(record.get("status") or entry.get("status"))
+                entry.update(status=status, queuePosition=record.get("queuePosition"),
+                             queueTotal=record.get("queueTotal"), stage=record.get("stage"),
+                             lane=record.get("lane"))
+                if status == "failed":
+                    entry["error"] = str(record.get("errorMessage") or record.get("error")
+                                         or "The run failed on rftools.io.")
+                if status == "completed":
+                    if result is None:
+                        entry["status"] = "processing"  # the result is not readable yet
+                        continue
+                    entry["summary"] = _summary(entry, result)
+                    entry["date"] = _now()
+            changed.append(key)
+            self.check_store.save_simulation(self._project_key(), key, _kept(entry))
+        return changed
+
+    def sim_cancel(self, key: str) -> str:
+        entry = self.sims.get(key)
+        if entry is None:
+            return ""
+        entry["watching"] = False
+        self.check_store.save_simulation(self._project_key(), key, _kept(entry))
+        return ("The run continues on rftools.io; its call is spent. Its result will appear "
+                "here when you next open the plugin.")
+
+    def sim_stale(self, key: str) -> bool:
+        """Whether the board's inputs to a kept run have changed since it ran."""
+        entry = self.sims.get(key)
+        if not entry or not entry.get("digest"):
+            return False
+        _, job, _, _ = self._sim_job(key)
+        return job is None or self._digest(job.params) != entry["digest"]
+
+    def sim_poll_interval(self) -> float:
+        """Seconds to the next poll: 2 s for a run's first 30 s, then 5 s (the SDK's)."""
+        running = [self.sims[k] for k, _ in self.sim_poll_targets()]
+        if not running:
+            return 0.0
+        youngest = max(e.get("started", 0) for e in running)
+        return SIM_POLL_FAST_S if _clock() - youngest < SIM_POLL_FAST_FOR_S else SIM_POLL_SLOW_S
+
+    def sim_preview(self, key: str) -> tuple:
+        """Write a solved width (or gap) through the same preview, write and restore."""
+        entry = self.sims.get(key) or {}
+        summary, meta = entry.get("summary") or {}, entry.get("meta") or {}
+        value, field_name = summary.get("value_mm"), meta.get("writeField")
+        if value is None or field_name is None or not summary.get("reachable", True):
+            return None, "This result has no value to write."
+        if self.sim_stale(key):
+            return None, "The board changed since this run: run it again first."
+        mode, reason = self.write_mode()
+        if mode is None:
+            return None, reason
+        netclass = key.split(":")[1]
+        grid, _ = self.grid()
+        grid_nm = N.mm_to_nm(grid or DEFAULT_GRID_MM)
+        value_nm = round(value * NM_PER_MM / grid_nm) * grid_nm
+        what = "gap" if field_name == N.DIFF_PAIR_GAP else "width"
+        notes = [f"{netclass}: the field solver's {what} for {meta.get('target')} Ω on "
+                 f"{key.split(':')[2]}."]
+        if field_name == N.TRACK_WIDTH:
+            notes.append("Existing tracks keep their width until they are re-routed or edited.")
+        try:
+            preview = N.make_preview(self.services.project, {netclass: {field_name: value_nm}},
+                                     notes)
+        except Exception as exc:
+            return None, f"Could not read the net classes from KiCad ({type(exc).__name__})."
+        if preview.empty:
+            return None, f"{netclass} already has that value."
+        if mode == MANUAL:
+            preview = replace(preview, manual=reason)
+        return preview, None
+
     # ── Options kept between runs ────────────────────────────────────────────
 
     def saved_options(self) -> dict:
@@ -1157,6 +1472,56 @@ class DialogState:
         if error is None:
             options["temp_rise_c"] = rise
         return options
+
+
+#: The free queue's explanation and the way past it (openspec kicad-simulations, D4).
+FREE_QUEUE_TEXT = ("Free plans share rftools.io's simulation servers, so runs wait their turn. "
+                   "Don't want to share and wait?")
+GO_PRO_URL = "https://rftools.io/pricing/?src=kicad_queue"
+SIM_POLL_FAST_S, SIM_POLL_SLOW_S, SIM_POLL_FAST_FOR_S = 2.0, 5.0, 30.0
+
+
+def _clock() -> float:
+    import time
+
+    return time.time()
+
+
+def _now() -> str:
+    import time
+
+    return time.strftime("%Y-%m-%d %H:%M")
+
+
+def _job_meta(job: Any, write_field: str | None) -> dict:
+    if isinstance(job, SIM.FieldSolverJob):
+        return {"solveFor": job.solve_for, "frequency": job.frequency_hz,
+                "notes": list(job.notes), "target": job.params["solveFor"]["target"],
+                "writeField": write_field}
+    return {"target": job.target_mohm, "pair": list(job.pair), "notes": list(job.notes)}
+
+
+def _summary(entry: dict, result: Any) -> dict:
+    """What is kept of a finished run: never the raw payload (D5)."""
+    meta, params = entry.get("meta") or {}, entry.get("params") or {}
+    if entry.get("kind") == SIM.FIELD_SOLVER:
+        job = SIM.FieldSolverJob(params, tuple(meta.get("notes") or ()),
+                                 meta.get("solveFor", "width"),
+                                 meta.get("frequency", SIM.DEFAULT_FREQUENCY_HZ))
+        r = SIM.read_field_solver(result or {}, job)
+        return {"reachable": r.reachable, "value_mm": r.value_mm, "achieved": r.achieved_ohm,
+                "eps": r.eps_eff, "loss": r.loss_db_per_m, "uncertainty": r.uncertainty,
+                "frequency": r.frequency_hz, "cpwGap": r.cpw_gap_mm, "notes": list(r.notes)}
+    job = SIM.PdnJob(params, float(meta.get("target") or 0), tuple(meta.get("pair") or ()),
+                     tuple(meta.get("notes") or ()))
+    r = SIM.read_pdn(result or {}, job)
+    return {"passes": r.passes, "caps": list(r.caps), "worstHz": r.worst_hz,
+            "violation": r.worst_violation_db, "target": r.target_mohm,
+            "plot": SIM.impedance_svg(r), "notes": list(r.notes)}
+
+
+def _kept(entry: dict) -> dict:
+    return {k: v for k, v in entry.items() if k != "watching" or v is False}
 
 
 def _routed_layers(services: Any, names: list) -> dict:
