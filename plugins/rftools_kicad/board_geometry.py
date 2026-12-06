@@ -392,3 +392,76 @@ def read_board(board: Any, class_names: Iterable, copper_by_id: Mapping) -> Boar
             zone_nets.add(net)
 
     return Board(tuple(segments), tuple(vias), frozenset(zone_nets), net_class)
+
+
+# ── For power delivery (openspec kicad-simulations, D3) ──────────────────────
+
+
+@dataclass(frozen=True)
+class Footprint:
+    reference: str
+    x: float
+    y: float
+    item: Any = None
+
+
+def outline(board: Any) -> tuple | None:
+    """``((xmin, ymin, xmax, ymax), rectangular)`` of the shapes on Edge.Cuts, or None."""
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    shapes = [s for s in board.get_shapes() if getattr(s, "layer", None) == BoardLayer.BL_Edge_Cuts]
+    if not shapes:
+        return None
+    boxes = [b for b in board.get_item_bounding_box(shapes) if b is not None]
+    if not boxes:
+        return None
+    xmin = min(b.pos.x for b in boxes)
+    ymin = min(b.pos.y for b in boxes)
+    xmax = max(b.pos.x + b.size.x for b in boxes)
+    ymax = max(b.pos.y + b.size.y for b in boxes)
+    kinds = {type(s).__name__ for s in shapes}
+    rectangular = kinds <= {"BoardSegment", "BoardRectangle"} and (
+        "BoardRectangle" in kinds or len(shapes) == 4)
+    return (float(xmin), float(ymin), float(xmax), float(ymax)), rectangular
+
+
+def footprints(board: Any) -> list:
+    """The board's footprints, ICs (references beginning U) first, then by reference."""
+    out = []
+    for fp in board.get_footprints():
+        try:
+            ref = fp.reference_field.text.value
+        except Exception:  # noqa: BLE001 — a footprint without a reference field
+            continue
+        out.append(Footprint(str(ref), float(fp.position.x), float(fp.position.y), fp))
+    return sorted(out, key=lambda f: (not f.reference.upper().startswith("U"),
+                                      _natural(f.reference)))
+
+
+def _natural(text: str) -> tuple:
+    return tuple(int(t) if t.isdigit() else t for t in re.split(r"(\d+)", text))
+
+
+def selected_footprint(board: Any) -> str | None:
+    """The reference of the first footprint selected in the PCB editor, or None."""
+    for item in board.get_selection():
+        ref = getattr(getattr(getattr(item, "reference_field", None), "text", None), "value", None)
+        if ref:
+            return str(ref)
+    return None
+
+
+def zone_layers(board: Any, copper_by_id: Mapping) -> dict:
+    """``{net: {copper layer names it has a zone on}}``: where a rail's pour is (D3)."""
+    from rftools_kicad.stackup import kicad_layer_name
+
+    out: dict = {}
+    for zone in board.get_zones():
+        net = getattr(getattr(zone, "net", None), "name", None)
+        if not net:
+            continue
+        for layer in getattr(zone, "layers", ()) or ():
+            name = copper_by_id.get(kicad_layer_name(layer))
+            if name:
+                out.setdefault(net, set()).add(name)
+    return out

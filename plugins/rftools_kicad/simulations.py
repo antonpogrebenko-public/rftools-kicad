@@ -332,3 +332,190 @@ def _f(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return v if math.isfinite(v) else None
+
+
+# ── Power delivery (D3) ──────────────────────────────────────────────────────
+
+#: The tool's bounds (backend/src/schemas/jobs/pdn_impedance.json), checked here so
+#: the user reads which board figure is out, not a field name.
+PDN_SIZE_MM = (10.0, 500.0)
+PDN_SEPARATION_MM = (0.05, 5.0)
+PDN_TARGET_MOHM = (0.1, 1000.0)
+PDN_PORT_MM = 1.0
+DEFAULT_RIPPLE_PCT = 5.0
+
+
+@dataclass(frozen=True)
+class PdnJob:
+    params: dict
+    target_mohm: float
+    pair: tuple  # (upper plane, lower plane): names, never sent
+    notes: tuple = ()
+
+
+def _separation(model: Any, upper: str, lower: str) -> tuple:
+    """``(separation m, εr, tanδ)`` between two copper layers, from the stackup."""
+    groups, inner = _between(model.stackup, upper, lower)
+    plies = _fill_inner_copper(groups, inner)
+    if not plies:
+        raise SimulationError(f"No dielectric lies between {upper} and {lower}.")
+    total = sum(p.thickness_m for p in plies)
+    er = sum(p.er * p.thickness_m for p in plies) / total
+    tans = [p for p in plies if p.tan_d is not None]
+    tan = (sum(p.tan_d * p.thickness_m for p in tans) / sum(p.thickness_m for p in tans)
+           if tans else None)
+    return total, er, tan
+
+
+def plane_pairs(model: Any) -> list:
+    """Adjacent plane pairs of the layer model, top to bottom: ``(upper, lower, separation m)``."""
+    order = [c.name for c in model.copper if c.name in model.planes]
+    pairs = []
+    for upper, lower in zip(order, order[1:]):
+        try:
+            pairs.append((upper, lower, _separation(model, upper, lower)[0]))
+        except SimulationError:
+            continue
+    return pairs
+
+
+def default_plane_pair(model: Any, pour_layers: Sequence = ()) -> tuple | None:
+    """The plane carrying the class's own pour with its nearest other plane, else the
+    closest adjacent pair (D3). None when the board has fewer than two planes."""
+    pairs = plane_pairs(model)
+    if not pairs:
+        return None
+    carrying = [p for p in pairs if p[0] in pour_layers or p[1] in pour_layers]
+    chosen = min(carrying or pairs, key=lambda p: p[2])
+    return chosen[0], chosen[1]
+
+
+def pdn_params(
+    model: Any,
+    *,
+    outline_nm: tuple,  # (xmin, ymin, xmax, ymax)
+    load_nm: tuple,     # (x, y)
+    pair: tuple,
+    voltage_v: float,
+    current_a: float,
+    ripple_pct: float = DEFAULT_RIPPLE_PCT,
+    rectangular: bool = True,
+) -> PdnJob:
+    """The ``pdn_impedance`` job for one power class (D3)."""
+    xmin, ymin, xmax, ymax = (float(v) for v in outline_nm)
+    width, length = (xmax - xmin) / 1e6, (ymax - ymin) / 1e6
+    for name, value in (("width", width), ("length", length)):
+        if not PDN_SIZE_MM[0] <= value <= PDN_SIZE_MM[1]:
+            raise SimulationError(f"The board's {name} ({value:.1f} mm) is outside the "
+                                  f"{PDN_SIZE_MM[0]:g}–{PDN_SIZE_MM[1]:g} mm the model takes.")
+    x, y = (float(load_nm[0]) - xmin) / 1e6, (float(load_nm[1]) - ymin) / 1e6
+    if not (0 <= x <= width and 0 <= y <= length):
+        raise SimulationError("The load lies outside the board's outline.")
+    if not (voltage_v > 0 and current_a > 0 and ripple_pct > 0):
+        raise SimulationError("Power delivery needs a supply voltage, a current and a ripple.")
+    separation, er, tan = _separation(model, pair[0], pair[1])
+    sep_mm = separation * 1e3
+    if not PDN_SEPARATION_MM[0] <= sep_mm <= PDN_SEPARATION_MM[1]:
+        raise SimulationError(f"{pair[0]} and {pair[1]} are {sep_mm:.3f} mm apart, outside the "
+                              f"{PDN_SEPARATION_MM[0]:g}–{PDN_SEPARATION_MM[1]:g} mm the model "
+                              "takes.")
+    target = voltage_v * ripple_pct / 100 / current_a * 1000
+    if not PDN_TARGET_MOHM[0] <= target <= PDN_TARGET_MOHM[1]:
+        raise SimulationError(f"The target impedance ({target:.3g} mΩ) is outside the "
+                              f"{PDN_TARGET_MOHM[0]:g}–{PDN_TARGET_MOHM[1]:g} mΩ the model takes.")
+    notes = []
+    if tan is None:
+        notes.append(f"The stackup gives no loss tangent between the planes; {DEFAULT_TAN_D} "
+                     "was used.")
+    if not rectangular:
+        notes.append("The outline is not a rectangle: its bounding rectangle was simulated.")
+    params = {
+        "boardWidth_mm": round(width, 4),
+        "boardLength_mm": round(length, 4),
+        "dielectricEr": round(er, 4),
+        "lossTangent": round(min(max(tan if tan is not None else DEFAULT_TAN_D, 0.001), 0.1), 5),
+        "boardThickness_mm": round(sep_mm, 5),
+        "portX_mm": round(x, 4),
+        "portY_mm": round(y, 4),
+        "portSize_mm": PDN_PORT_MM,
+        "targetImpedance_mohm": round(target, 4),
+    }
+    return PdnJob(params, target, tuple(pair), tuple(notes))
+
+
+@dataclass(frozen=True)
+class PdnResult:
+    passes: bool
+    caps: tuple  # ("26 × 1nF/0402", ...)
+    worst_hz: float | None
+    worst_violation_db: float | None
+    target_mohm: float
+    freq_hz: tuple = ()
+    z_db: tuple = ()
+    target_db: tuple = ()
+    notes: tuple = ()
+
+
+def read_pdn(result: Mapping, job: PdnJob) -> PdnResult:
+    summary = result.get("summary") or {}
+    caps = tuple(f"{int(c.get('count', 0))} × {c.get('type', '?')}"
+                 for c in result.get("optimizedCaps") or () if c.get("count"))
+    notes = list(job.notes)
+    for gap in summary.get("unreachable") or ():
+        lo, hi = (gap.get("loHz"), gap.get("hiHz")) if isinstance(gap, Mapping) else (None, None)
+        if lo and hi:
+            notes.append(f"No decoupling within the count reaches the target from "
+                         f"{_hz(lo)} to {_hz(hi)}.")
+    return PdnResult(
+        passes=bool(summary.get("passes")),
+        caps=caps,
+        worst_hz=_f(summary.get("worstHz")),
+        worst_violation_db=_f(summary.get("worstViolationDb")),
+        target_mohm=job.target_mohm,
+        freq_hz=tuple(result.get("freqHz") or ()),
+        z_db=tuple(result.get("zPdnDb") or ()),
+        target_db=tuple(result.get("zTargetDb") or ()),
+        notes=tuple(notes),
+    )
+
+
+def _hz(value: float) -> str:
+    for unit, scale in (("GHz", 1e9), ("MHz", 1e6), ("kHz", 1e3)):
+        if value >= scale:
+            return f"{value / scale:.3g} {unit}"
+    return f"{value:.3g} Hz"
+
+
+def hz_text(value: float | None) -> str:
+    return "–" if value is None else _hz(value)
+
+
+def impedance_svg(r: PdnResult, width: int = 520, height: int = 200) -> str:
+    """|Z| against the target, log frequency: two polylines in the page's colours (D3)."""
+    points = [(f, z) for f, z in zip(r.freq_hz, r.z_db) if f and f > 0 and z is not None]
+    target = [(f, z) for f, z in zip(r.freq_hz, r.target_db) if f and f > 0 and z is not None]
+    if len(points) < 2:
+        return ""
+    xs = [math.log10(f) for f, _ in points]
+    ys = [z for _, z in points] + [z for _, z in target]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys) - 3, max(ys) + 3
+    pad = 28
+
+    def at(f: float, z: float) -> str:
+        x = pad + (math.log10(f) - x0) / ((x1 - x0) or 1) * (width - 2 * pad)
+        y = height - pad - (z - y0) / ((y1 - y0) or 1) * (height - 2 * pad)
+        return f"{x:.1f},{y:.1f}"
+
+    def line(series: list, cls: str) -> str:
+        step = max(1, len(series) // 240)
+        pts = " ".join(at(f, z) for f, z in series[::step])
+        return f'<polyline class="{cls}" fill="none" points="{pts}"/>'
+
+    return (
+        f'<svg class="pdn-plot" viewBox="0 0 {width} {height}" role="img" '
+        'aria-label="Power delivery impedance against the target">'
+        f'<text x="{pad}" y="14" class="ax">|Z| dB(Ω)</text>'
+        f'<text x="{width - pad}" y="{height - 6}" text-anchor="end" class="ax">'
+        f"{_hz(10 ** x0)} – {_hz(10 ** x1)}</text>"
+        + line(target, "target") + line(points, "z") + "</svg>"
+    )

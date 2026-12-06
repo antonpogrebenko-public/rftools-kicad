@@ -135,3 +135,113 @@ def test_the_recorded_g1_figure_is_the_plugins_own_cross_section():
     job = S.field_solver_params(g1(), "F.Cu", width_mm=golden_case("G1")["solve"]["value"],
                                 target_ohm=50)
     assert job.params == recorded["params"]
+
+
+# ── Power delivery (D3) ──────────────────────────────────────────────────────
+
+MMN = 1_000_000  # nm per mm
+OUTLINE = (100 * MMN, 100 * MMN, 160 * MMN, 140 * MMN)
+
+
+def four():
+    from tests.support import four_layer
+
+    return layer_model(four_layer())
+
+
+def test_the_plane_pair_defaults_to_the_closest_and_follows_the_pour():
+    model = layer_model(golden_case("G2")["stackup"])
+    model = model.with_planes(model.copper_names)  # every copper layer a plane
+    pairs = S.plane_pairs(model)
+    assert len(pairs) == 5
+    closest = min(pairs, key=lambda p: p[2])
+    assert S.default_plane_pair(model) == closest[:2]
+    # A pour on In4.Cu picks In4.Cu and its nearest neighbour.
+    upper, lower = S.default_plane_pair(model, pour_layers=["In4.Cu"])
+    assert "In4.Cu" in (upper, lower)
+
+
+def test_two_planes_are_needed():
+    model = layer_model(golden_case("G1")["stackup"]).with_planes(["B.Cu"])
+    assert S.default_plane_pair(model) is None
+
+
+def test_a_3v3_rail_gives_the_jobs_size_pair_port_and_target():
+    model = four()
+    job = S.pdn_params(model, outline_nm=OUTLINE, load_nm=(130 * MMN, 120 * MMN),
+                       pair=("In1.Cu", "In2.Cu"), voltage_v=3.3, current_a=2, ripple_pct=5)
+    p = job.params
+    assert (p["boardWidth_mm"], p["boardLength_mm"]) == (60, 40)
+    assert (p["portX_mm"], p["portY_mm"]) == (30, 20)
+    assert p["targetImpedance_mohm"] == pytest.approx(82.5)
+    assert p["boardThickness_mm"] == pytest.approx(1.04)  # the core between the planes
+    assert p["dielectricEr"] == pytest.approx(4.6)
+    text = json.dumps(p)
+    assert "In1" not in text and "U1" not in text
+
+
+@pytest.mark.parametrize("kwargs, words", [
+    ({"load_nm": (200 * MMN, 120 * MMN)}, "outside the board"),
+    ({"current_a": 0}, "needs a supply voltage"),
+    ({"current_a": 5000}, "target impedance"),
+    ({"outline_nm": (0, 0, 5 * MMN, 5 * MMN), "load_nm": (1 * MMN, 1 * MMN)}, "width"),
+])
+def test_a_board_the_model_cannot_take_is_named(kwargs, words):
+    args = {"outline_nm": OUTLINE, "load_nm": (130 * MMN, 120 * MMN),
+            "pair": ("In1.Cu", "In2.Cu"), "voltage_v": 3.3, "current_a": 2}
+    args.update(kwargs)
+    with pytest.raises(S.SimulationError, match=words):
+        S.pdn_params(four(), **args)
+
+
+def test_a_pdn_result_reads_the_capacitors_verdict_and_plot():
+    job = S.pdn_params(four(), outline_nm=OUTLINE, load_nm=(130 * MMN, 120 * MMN),
+                       pair=("In1.Cu", "In2.Cu"), voltage_v=3.3, current_a=2)
+    result = {"optimizedCaps": [{"type": "1nF/0402", "count": 26}, {"type": "10nF/0402",
+                                                                    "count": 0}],
+              "summary": {"passes": False, "worstHz": 1.16e6, "worstViolationDb": 8.77,
+                          "unreachable": [{"loHz": 1e6, "hiHz": 2e6}]},
+              "freqHz": [1e3, 1e6, 1e9], "zPdnDb": [-40, -12.9, -20],
+              "zTargetDb": [-21.7, -21.7, -21.7]}
+    read = S.read_pdn(result, job)
+    assert read.caps == ("26 × 1nF/0402",) and not read.passes
+    assert read.worst_hz == 1.16e6 and S.hz_text(read.worst_hz) == "1.16 MHz"
+    assert any("1 MHz to 2 MHz" in n for n in read.notes)
+    svg = S.impedance_svg(read)
+    assert svg.startswith("<svg") and 'class="z"' in svg and 'class="target"' in svg
+
+
+# ── Reading the board for power delivery ─────────────────────────────────────
+
+def test_footprints_put_ics_first_and_the_selection_is_read():
+    from types import SimpleNamespace as NS
+
+    from rftools_kicad import board_geometry as G
+
+    def fp(ref, x, y):
+        return NS(reference_field=NS(text=NS(value=ref)), position=NS(x=x, y=y))
+
+    board = NS(get_footprints=lambda: [fp("C10", 1, 1), fp("U10", 2, 2), fp("U2", 3, 3),
+                                       fp("R1", 4, 4)],
+               get_selection=lambda: [NS(net=None), fp("U2", 3, 3)])
+    assert [f.reference for f in G.footprints(board)] == ["U2", "U10", "C10", "R1"]
+    assert G.selected_footprint(board) == "U2"
+
+
+def test_the_outline_is_the_edge_cuts_bounding_box():
+    from types import SimpleNamespace as NS
+
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    from rftools_kicad import board_geometry as G
+
+    class BoardSegment(NS):
+        pass
+
+    edges = [BoardSegment(layer=BoardLayer.BL_Edge_Cuts) for _ in range(4)]
+    silk = BoardSegment(layer=BoardLayer.BL_F_SilkS)
+    boxes = [NS(pos=NS(x=100, y=100), size=NS(x=60, y=0)), NS(pos=NS(x=160, y=100),
+             size=NS(x=0, y=40)), NS(pos=NS(x=100, y=140), size=NS(x=60, y=0)),
+             NS(pos=NS(x=100, y=100), size=NS(x=0, y=40))]
+    board = NS(get_shapes=lambda: edges + [silk], get_item_bounding_box=lambda items: boxes)
+    assert G.outline(board) == ((100.0, 100.0, 160.0, 140.0), True)

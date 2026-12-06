@@ -16,7 +16,8 @@ Projects:
           kicad-board-check 6.1): Power2A (0.5 mm, net PWR, 50 mm on F.Cu: too
           narrow for 2 A), Z50's RF1 and Clock's CLK side by side on F.Cu at
           0.15 mm edge spacing for 38 mm, and Fast's HS leaving a through via on
-          In2.Cu (a stub down to B.Cu).
+          In2.Cu (a stub down to B.Cu); U1, a bare load at (140, 130) for the
+          power delivery simulation (kicad-simulations).
 
 The board format is KiCad 9's (20241229); KiCad 10 opens and upgrades it. The
 plane layers are written as KiCad "power" layers, though KiCad's API reports no
@@ -104,7 +105,7 @@ def stackup(layers: list[dict]) -> str:
     return "\n".join(out)
 
 
-def board(case_id: str, tracks: list[tuple], vias: tuple = ()) -> str:
+def board(case_id: str, tracks: list[tuple], vias: tuple = (), footprints: tuple = ()) -> str:
     """*tracks*: (net, copper layer, width mm), drawn as parallel 40 mm segments, or
     (net, layer, width, (x1, y1, x2, y2)) at those coordinates. *vias*: (net, x, y),
     through vias of 0.6 mm pad and 0.3 mm drill."""
@@ -165,6 +166,16 @@ def board(case_id: str, tracks: list[tuple], vias: tuple = ()) -> str:
             f"\t(segment (start {sx} {sy}) (end {ex} {ey}) "
             f'(width {width}) (layer "{layer}") '
             f'(net {net_no[net]}) (uuid "{uuid.uuid4()}"))'
+        )
+    for ref, x, y in footprints:  # a bare load, for power delivery (kicad-simulations)
+        lines.append(
+            f'\t(footprint "rftools:LOAD" (layer "F.Cu") (uuid "{uuid.uuid4()}") (at {x} {y})\n'
+            f'\t\t(property "Reference" "{ref}" (at 0 -2.5 0) (layer "F.SilkS") '
+            f'(uuid "{uuid.uuid4()}") (effects (font (size 1 1) (thickness 0.15))))\n'
+            f'\t\t(property "Value" "LOAD" (at 0 2.5 0) (layer "F.Fab") '
+            f'(uuid "{uuid.uuid4()}") (effects (font (size 1 1) (thickness 0.15))))\n'
+            f'\t\t(fp_rect (start -1.5 -1.5) (end 1.5 1.5) (stroke (width 0.12) (type default)) '
+            f'(fill none) (layer "F.SilkS") (uuid "{uuid.uuid4()}"))\n\t)'
         )
     for net, x, y in vias:
         lines.append(
@@ -237,6 +248,7 @@ PROJECTS = {
         [("Z50", 0.2, ["RF1"]), ("Clock", 0.2, ["CLK"]), ("Power2A", 0.5, ["PWR"]),
          ("Fast", 0.2, ["HS"])],
         [("HS", 130, 120)],
+        [("U1", 140, 130)],
     ),
 }
 
@@ -247,7 +259,7 @@ def main() -> int:
         d = out / f"rftools-golden-{name}"
         d.mkdir(parents=True, exist_ok=True)
         stem = f"rftools-golden-{name}"
-        (d / f"{stem}.kicad_pcb").write_text(board(case_id, tracks, *vias))
+        (d / f"{stem}.kicad_pcb").write_text(board(case_id, tracks, *vias))  # vias, footprints
         (d / f"{stem}.kicad_pro").write_text(json.dumps(project(stem, classes), indent=2) + "\n")
         print(d)
     return 0
