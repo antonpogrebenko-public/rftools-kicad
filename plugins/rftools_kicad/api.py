@@ -31,7 +31,7 @@ import logging
 import socket
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from rftools_kicad.cache import ResultCache
@@ -191,6 +191,50 @@ class Api:
                 self.last_usage = normalise_usage(usage)
             return results, None
 
+    # ── Simulations (openspec kicad-simulations, D1) ─────────────────────────
+
+    def _job_refusal(self, exc: BaseException, what: str) -> Refusal:
+        """A job refusal; a refused request or a 403 keeps the service's own sentence,
+        which names the field or the mode (never the key: the client redacts it)."""
+        refusal = self._refusal(exc, what=what)
+        if refusal.kind == INVALID or (refusal.kind == AUTH and refusal.status == 403):
+            text = str(exc).split(": ", 1)[-1].strip()
+            if text:
+                refusal = replace(refusal, message=text)
+        return refusal
+
+    def estimate_job(self, job_type: str, params: dict) -> tuple[dict | None, Refusal | None]:
+        """The wait and the credits a run would take (``POST /jobs/estimate``, never metered)."""
+        try:
+            return self._client.estimate_job(job_type, params), None
+        except Exception as exc:
+            return None, self._job_refusal(exc, f"estimate {job_type}")
+
+    def submit_job(self, job_type: str, params: dict) -> tuple[dict | None, Refusal | None]:
+        """Submit one run (``POST /jobs``, one metered call)."""
+        try:
+            self.requests += 1
+            job = self._client.submit_job(job_type, params)
+        except Exception as exc:
+            return None, self._job_refusal(exc, f"submit {job_type}")
+        usage = getattr(self._client, "last_usage", None)
+        if usage is not None:
+            self.last_usage = normalise_usage(usage)
+        return job, None
+
+    def get_job(self, job_id: str) -> tuple[dict | None, Refusal | None]:
+        """A run's status (``GET /jobs/{id}``, never metered)."""
+        try:
+            return self._client.get_job(job_id), None
+        except Exception as exc:
+            return None, self._job_refusal(exc, "job status")
+
+    def fetch_result(self, url: str) -> tuple[Any, Refusal | None]:
+        try:
+            return self._client.fetch_result(url), None
+        except Exception as exc:
+            return None, self._job_refusal(exc, "job result")
+
     # ── Computations ─────────────────────────────────────────────────────────
 
     def cached(self, computation: Computation) -> dict | None:
@@ -336,6 +380,16 @@ def classify(
     status = status if isinstance(status, int) and status > 0 else None
     retry_after = _int(getattr(exc, "retry_after", None))
 
+    if kind == QUOTA and getattr(exc, "reason", None) == "credits":
+        # A simulation's credit shortfall (openspec kicad-simulations): the job API's
+        # own sentence names the credits held, those available and where to get more.
+        available, required = getattr(exc, "available", None), getattr(exc, "required", None)
+        message = getattr(exc, "detail", None) or (
+            f"This run needs {required} credits and {available} are available. "
+            "Nothing was charged.")
+        return Refusal(QUOTA, message, status=402, reason="credits",
+                       retry_after=retry_after,
+                       upgrade_url=getattr(exc, "purchase_url", None) or UPGRADE_URL)
     if kind == QUOTA:
         reset_at = getattr(exc, "reset_at", None)
         upgrade = getattr(exc, "upgrade_url", None) or UPGRADE_URL
@@ -364,6 +418,15 @@ def classify(
                 f"Get a free key at {key_url}"
             )
         return Refusal(AUTH, message, status=status or 401, key_url=key_url)
+    if kind == RATE_LIMITED and getattr(exc, "pending", None) is not None:
+        limit = _int(getattr(exc, "limit", None))
+        return Refusal(
+            RATE_LIMITED,
+            f"{exc.pending} simulations of this account are already queued or "
+            f"running, and at most {limit or 'a few'} may be at once. Wait for one to finish, "
+            "then run this one.",
+            status=429, retry_after=retry_after, limit=limit, reason="concurrent",
+        )
     if kind == RATE_LIMITED:
         wait = retry_after if retry_after is not None else int(DEFAULT_RATE_LIMIT_WAIT)
         return Refusal(

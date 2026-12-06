@@ -375,3 +375,48 @@ def test_through_the_client_a_solve_body(model, service):
     assert outcome.response["unrounded"] == 2.784010722886311
     assert outcome.response["solveFor"] == "traceWidth" and outcome.response["reached"] is True
     assert outcome.response["result"]["values"]["impedance"] == 50.0001127254694
+
+
+# ── Simulations (openspec kicad-simulations, D1) ─────────────────────────────
+
+def test_job_refusals_say_what_to_do():
+    from rftools_kicad.client import AuthError, QuotaError, RateLimitError, RequestError
+    from tests.support import FakeClient
+
+    client = FakeClient()
+    client.errors += [
+        QuotaError("rftools.io answered HTTP 402: x", status_code=402, reason="credits",
+                   detail="This job holds 2 credits while it runs and 0 are available. "
+                          "Nothing was charged.", required=2, available=0,
+                   purchase_url="https://rftools.io/buy"),
+        RateLimitError("rftools.io answered HTTP 429: x", status_code=429, pending=3, limit=3),
+        RequestError("rftools.io answered HTTP 400: The cross-section needs 2,400 unknowns; the "
+                     "free lane takes 1,500. Nothing was charged.", status_code=400),
+        AuthError("rftools.io answered HTTP 403: yield is part of the Pro plan.",
+                  status_code=403),
+    ]
+    api = A.Api(client, cache=None, key_id="rfc_TESTkey0")
+    words = [api.submit_job("impedance_field_solver", {})[1] for _ in range(4)]
+    assert words[0].reason == "credits" and "0 are available" in words[0].message
+    assert words[0].upgrade_url == "https://rftools.io/buy"
+    assert words[1].reason == "concurrent" and "at most 3" in words[1].message
+    assert words[2].message.startswith("The cross-section needs 2,400 unknowns")
+    assert words[3].message == "yield is part of the Pro plan."
+    assert api.requests == 4
+
+
+def test_a_job_is_submitted_read_and_its_result_fetched():
+    from tests.support import FakeClient
+
+    client = FakeClient(job_script={"pdn_impedance": [
+        {"status": "queued", "queuePosition": 2, "queueTotal": 4},
+        {"status": "completed", "result": {"summary": {"passes": True}}}]})
+    api = A.Api(client, cache=None)
+    job, refusal = api.submit_job("pdn_impedance", {"portX_mm": 1})
+    assert refusal is None and job["jobId"] == "job1"
+    first, _ = api.get_job("job1")
+    assert first["queuePosition"] == 2
+    done, _ = api.get_job("job1")
+    result, _ = api.fetch_result(done["resultUrl"])
+    assert result == {"summary": {"passes": True}}
+    assert api.requests == 1  # reads are not metered

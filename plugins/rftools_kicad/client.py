@@ -74,6 +74,18 @@ DEFAULT_MAX_RETRIES = 2
 #: Hosts a key may be sent to over plain HTTP: a test server on this machine.
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
+#: A job's status read (openspec kicad-simulations, D4): short, never retried, so a
+#: stalled network costs a poll, not the window.
+POLL_TIMEOUT = 8.0
+#: Where a finished job's result is fetched from: the API's presigned links to its
+#: results bucket, in both of S3's host forms (a boto3 upgrade can move the API
+#: from one to the other). Fetched without the key (D1).
+RESULT_BUCKET = "rfcalc-job-artifacts-345650165750"
+RESULT_HOSTS = frozenset({
+    f"{RESULT_BUCKET}.s3.amazonaws.com",
+    f"{RESULT_BUCKET}.s3.us-east-1.amazonaws.com",
+})
+
 
 # ── Results ──────────────────────────────────────────────────────────────────
 
@@ -162,9 +174,21 @@ class QuotaError(ApiError):
         upgrade_url: str | None = None,
         overage_url: str | None = None,
         retry_after: int | None = None,
+        detail: str | None = None,
+        available: int | None = None,
+        required: int | None = None,
+        purchase_url: str | None = None,
+        renews_at: str | None = None,
         **kw: Any,
     ) -> None:
         super().__init__(message, **kw)
+        #: The service's own sentence; for a credit shortfall (``reason`` "credits",
+        #: openspec kicad-simulations) it names the credits and where to get more.
+        self.detail = detail
+        self.available = available
+        self.required = required
+        self.purchase_url = purchase_url
+        self.renews_at = renews_at
         self.reason = reason
         self.limit = limit
         self.used = used
@@ -185,6 +209,7 @@ class RateLimitError(ApiError):
         limit: int | None = None,
         window_seconds: int | None = None,
         upgrade_url: str | None = None,
+        pending: int | None = None,
         **kw: Any,
     ) -> None:
         super().__init__(message, **kw)
@@ -192,6 +217,8 @@ class RateLimitError(ApiError):
         self.limit = limit
         self.window_seconds = window_seconds
         self.upgrade_url = upgrade_url
+        #: Runs the caller already has queued or running (the job API's concurrency 429).
+        self.pending = pending
 
 
 class NotFound(ApiError):
@@ -273,6 +300,8 @@ class Client:
         self._opener = opener
         #: The account's usage as the latest metered response reported it.
         self.last_usage: Usage | None = None
+        #: Hosts a result link may point at (:data:`RESULT_HOSTS`; a test server in tests).
+        self.result_hosts = RESULT_HOSTS
 
     @property
     def key_id(self) -> str:
@@ -324,6 +353,55 @@ class Client:
             raise ServiceError("rftools.io answered the board check with no results.")
         return results, usage
 
+    # ── Simulations (openspec kicad-simulations) ─────────────────────────────
+
+    def submit_job(self, job_type: str, params: Mapping[str, Any]) -> dict:
+        """``POST /jobs`` (one metered call): the job as the service records it.
+
+        Never retried: a 5xx after the service took the job would submit it twice."""
+        data, _ = self._request("POST", "/jobs",
+                                {"jobType": job_type, "params": dict(params),
+                                 "inputFileKeys": []}, retries=0)
+        return data
+
+    def get_job(self, job_id: str) -> dict:
+        """``GET /jobs/{id}`` (never metered): status, queue place, and the result link."""
+        data, _ = self._request("GET", f"/jobs/{urllib.parse.quote(job_id, safe='')}", None,
+                                retries=0, timeout=POLL_TIMEOUT)
+        return data
+
+    def estimate_job(self, job_type: str, params: Mapping[str, Any]) -> dict:
+        """``POST /jobs/estimate`` (never metered): the wait and the credits a run would take."""
+        data, _ = self._request("POST", "/jobs/estimate",
+                                {"jobType": job_type, "params": dict(params),
+                                 "inputFileKeys": []}, timeout=POLL_TIMEOUT)
+        return data
+
+    def fetch_result(self, url: str) -> Any:
+        """A finished job's result from its presigned link, sent without the key and only
+        to the results bucket (:data:`RESULT_HOSTS`)."""
+        parsed = urllib.parse.urlparse(str(url or ""))
+        secure = parsed.scheme == "https" or (
+            parsed.scheme == "http" and parsed.hostname in LOCAL_HOSTS)
+        if not secure or parsed.hostname not in self.result_hosts:
+            raise ServiceError("rftools.io returned a result link this plugin does not fetch.")
+        request = urllib.request.Request(url, method="GET")
+        request.add_header("User-Agent", USER_AGENT)
+        try:
+            response = self._opener.open(request, timeout=self.timeout)
+            try:
+                status, raw = response.getcode(), response.read()
+            finally:
+                response.close()
+        except urllib.error.HTTPError as refused:
+            raise ServiceError(f"The result could not be fetched (HTTP {refused.code}).") from None
+        except (OSError, http.client.HTTPException) as exc:
+            raise transport_error(exc, self.timeout) from exc
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ServiceError(f"The result (HTTP {status}) was not JSON.") from None
+
     def usage(self) -> Usage:
         """The account's allowance, used and remaining this month (never metered)."""
         data, _ = self._request("GET", "/usage", None)
@@ -338,11 +416,13 @@ class Client:
 
     # ── HTTP ─────────────────────────────────────────────────────────────────
 
-    def _request(self, method: str, path: str, body: dict | None) -> tuple:
+    def _request(self, method: str, path: str, body: dict | None, *,
+                 retries: int | None = None, timeout: float | None = None) -> tuple:
         """``(JSON object, usage from the headers)`` for a 2xx, else the typed error."""
         attempt = 0
+        max_retries = self.max_retries if retries is None else retries
         while True:
-            status, headers, raw = self._exchange(method, path, body)
+            status, headers, raw = self._exchange(method, path, body, timeout=timeout)
             usage = usage_from_headers(headers)
             if usage is not None:
                 self.last_usage = usage
@@ -353,7 +433,7 @@ class Client:
                         f"rftools.io answered {method} {path} with HTTP {status} but no result."
                     )
                 return data, usage
-            if status in RETRY_STATUSES and attempt < self.max_retries:
+            if status in RETRY_STATUSES and attempt < max_retries:
                 wait = 2.0 ** attempt
                 attempt += 1
                 log.info("rftools.io answered HTTP %s; retrying in %.0f s.", status, wait)
@@ -361,7 +441,8 @@ class Client:
                 continue
             raise error_for_response(status, headers, raw, key=self._api_key)
 
-    def _exchange(self, method: str, path: str, body: dict | None) -> tuple:
+    def _exchange(self, method: str, path: str, body: dict | None,
+                  timeout: float | None = None) -> tuple:
         """``(status, headers, body bytes)``; TransportError when nothing came back."""
         data = None if body is None else json.dumps(body).encode("utf-8")
         request = urllib.request.Request(self.base_url + path, data=data, method=method)
@@ -372,7 +453,8 @@ class Client:
         if self._api_key:
             # Unredirected: a redirect to another host never receives the key.
             request.add_unredirected_header("X-API-Key", self._api_key)
-        timeout = min(self.timeout, USAGE_TIMEOUT) if path == "/usage" else self.timeout
+        if timeout is None:
+            timeout = min(self.timeout, USAGE_TIMEOUT) if path == "/usage" else self.timeout
         try:
             try:
                 response = self._opener.open(request, timeout=timeout)
@@ -444,6 +526,11 @@ def error_for_response(
             upgrade_url=_str(body.get("upgradeUrl")),
             overage_url=_str(body.get("overageUrl")),
             retry_after=retry_after,
+            detail=redact(text, (key,) if key else ()) or None,
+            available=_int(body.get("available")),
+            required=_int(body.get("required")),
+            purchase_url=_str(body.get("purchaseUrl")),
+            renews_at=_str(body.get("renewsAt")),
             **common,
         )
     if status == 429:
@@ -453,6 +540,7 @@ def error_for_response(
             limit=_int(body.get("limit")),
             window_seconds=_int(body.get("windowSeconds")),
             upgrade_url=_str(body.get("upgradeUrl")),
+            pending=_int(body.get("pending")),
             **common,
         )
     if status == 404:

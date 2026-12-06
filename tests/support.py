@@ -274,8 +274,10 @@ class FakeClient:
     what would be sent.
     """
 
-    def __init__(self, *, calculate=None, solve=None, usage=None, board_check=None):
+    def __init__(self, *, calculate=None, solve=None, usage=None, board_check=None,
+                 job_script=None):
         self.calls: list = []
+        self.job_script = dict(job_script or {})
         self.errors: list = []  # raised, in order, by the next metered calls
         self.usage_error = None
         self._calculate = calculate or self._default_calculate
@@ -314,6 +316,49 @@ class FakeClient:
         if self.errors:
             raise self.errors.pop(0)
         return self._solve(slug, inputs, solve_for, target_output, target_value, grid, range)
+
+    # ── Simulations (openspec kicad-simulations) ─────────────────────────────
+    # ``job_script[job_type]`` lists the states successive reads of a run return;
+    # the last one repeats. A state ``{"status": "completed", "result": {...}}``
+    # makes its result fetchable from the run's ``resultUrl``.
+
+    job_script: dict = {}
+
+    def estimate_job(self, job_type, params):
+        self.calls.append(("estimate_job", {"jobType": job_type, "params": dict(params)}))
+        return {"turnaroundSeconds": {"estimate": 3.4, "low": 2.4, "high": 10.9},
+                "wallSeconds": {"estimate": 3.3}, "credits": None, "lane": "free"}
+
+    def submit_job(self, job_type, params):
+        self.calls.append(("submit_job", {"jobType": job_type, "params": dict(params),
+                                          "inputFileKeys": []}))
+        if self.errors:
+            raise self.errors.pop(0)
+        job_id = f"job{sum(1 for c in self.calls if c[0] == 'submit_job')}"
+        states = list(self.job_script.get(job_type) or [{"status": "completed", "result": {}}])
+        self._jobs = getattr(self, "_jobs", {})
+        self._jobs[job_id] = {"type": job_type, "states": states}
+        return {"jobId": job_id, "status": "queued", "tier": "free"}
+
+    def get_job(self, job_id):
+        self.calls.append(("get_job", {"jobId": job_id}))
+        job = getattr(self, "_jobs", {}).get(job_id)
+        if job is None:
+            from rftools_kicad.client import NotFound
+
+            raise NotFound("rftools.io answered HTTP 404: not found", status_code=404)
+        state = job["states"].pop(0) if len(job["states"]) > 1 else job["states"][0]
+        out = {"jobId": job_id, "jobType": job["type"], **{k: v for k, v in state.items()
+                                                          if k != "result"}}
+        if state.get("status") == "completed":
+            out["resultUrl"] = f"https://results.test/{job_id}.json"
+            job["result"] = state.get("result", {})
+        return out
+
+    def fetch_result(self, url):
+        self.calls.append(("fetch_result", {"url": url}))
+        job_id = url.rsplit("/", 1)[-1].removesuffix(".json")
+        return getattr(self, "_jobs", {})[job_id].get("result", {})
 
     def board_check(self, checks):
         self.calls.append(("board_check", {"checks": [dict(c) for c in checks]}))

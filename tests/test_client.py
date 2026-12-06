@@ -364,3 +364,70 @@ def test_the_key_is_in_no_repr_error_or_log(service, caplog):
     no_key_in(repr(result), json.dumps(result.provenance))
     assert caplog.records  # the client logs each exchange; conftest checks every record
     no_key_in(caplog.text)
+
+
+# ── Simulations (openspec kicad-simulations, D1) ─────────────────────────────
+
+FS_PARAMS = {"solveMode": "solve", "planes": "bottom",
+             "layers": [{"thickness": 0.0002, "er": 4.3, "tanD": 0.02}]}
+
+
+def test_a_job_is_submitted_once_with_the_sdks_body(service):
+    service.answer(503, {"detail": "busy"})
+    client = service.client(sleep=lambda s: None)
+    with pytest.raises(C.ServiceError):
+        client.submit_job("impedance_field_solver", FS_PARAMS)
+    [request] = service.requests  # never retried: a retry could submit the run twice
+    assert (request.method, request.path) == ("POST", "/api/py/v1/jobs")
+    assert request.json == {"jobType": "impedance_field_solver", "params": FS_PARAMS,
+                            "inputFileKeys": []}
+    assert request.headers["x-api-key"] == KEY
+
+
+def test_a_job_is_read_and_estimated(service):
+    service.answer(200, {"jobId": "j1", "status": "queued", "queuePosition": 3, "queueTotal": 5})
+    service.answer(200, {"turnaroundSeconds": {"estimate": 3.4}, "credits": None})
+    client = service.client()
+    assert client.get_job("j1")["queuePosition"] == 3
+    assert client.estimate_job("pdn_impedance", {"portX_mm": 1})["turnaroundSeconds"]
+    assert [(r.method, r.path) for r in service.requests] == [
+        ("GET", "/api/py/v1/jobs/j1"), ("POST", "/api/py/v1/jobs/estimate")]
+
+
+def test_a_result_is_fetched_without_the_key_from_the_results_host_only(service):
+    service.answer(200, {"solveFor": {"value": 0.0004}})
+    client = service.client()
+    url = service.base_url.replace("/api/py/v1", "/results/j1.json?X-Amz-Signature=abc")
+    with pytest.raises(C.ServiceError):
+        client.fetch_result(url)  # 127.0.0.1 is not a results host yet
+    assert service.requests == []
+    client.result_hosts = frozenset({"127.0.0.1"})
+    assert client.fetch_result(url) == {"solveFor": {"value": 0.0004}}
+    [request] = service.requests
+    assert "x-api-key" not in request.headers and "authorization" not in request.headers
+    with pytest.raises(C.ServiceError):
+        client.fetch_result("https://evil.example.com/rfcalc-job-artifacts-345650165750.json")
+
+
+def test_the_results_hosts_are_the_bucket_in_both_s3_forms():
+    assert C.RESULT_HOSTS == {
+        "rfcalc-job-artifacts-345650165750.s3.amazonaws.com",
+        "rfcalc-job-artifacts-345650165750.s3.us-east-1.amazonaws.com",
+    }
+
+
+def test_a_credit_shortfall_and_the_concurrency_limit_keep_their_fields(service):
+    service.answer(402, {"detail": "This job holds 2 credits while it runs and 0 are available. "
+                         "Nothing was charged.", "errorKind": "rate_limited", "reason": "credits",
+                         "required": 2, "available": 0, "purchaseUrl": "https://rftools.io/buy",
+                         "renewsAt": "2027-01-01T00:00:00Z"})
+    service.answer(429, {"detail": "You already have 3 jobs queued or running, and the limit is 3.",
+                         "errorKind": "rate_limited", "pending": 3, "limit": 3})
+    client = service.client()
+    with pytest.raises(C.QuotaError) as quota:
+        client.submit_job("pdn_impedance", {})
+    assert (quota.value.reason, quota.value.required, quota.value.available) == ("credits", 2, 0)
+    assert quota.value.detail.startswith("This job holds 2 credits")
+    with pytest.raises(C.RateLimitError) as limited:
+        client.submit_job("pdn_impedance", {})
+    assert (limited.value.pending, limited.value.limit) == (3, 3)
