@@ -974,6 +974,8 @@ def _report_main(
             parts.append(f'<div class="callout warn">The board changed since this check '
                          f'({e(state.check_date)}).</div>')
         parts.append(_findings(state, controls=False))
+    if any(k.startswith("pdn:") for k in state.sims):
+        parts.append(_power_delivery(state, controls=False))
     return "".join(parts)
 
 

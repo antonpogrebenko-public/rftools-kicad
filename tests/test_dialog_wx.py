@@ -201,3 +201,28 @@ def test_the_check_board_page_runs_one_check_and_lists_findings(app, tmp_path):
         assert board.selected
     finally:
         window.Destroy()
+
+
+def test_the_native_window_runs_a_field_solver_and_lists_it(app, tmp_path, monkeypatch):
+    """openspec kicad-simulations 4.5: the same actions on the Check board page."""
+    from tests.test_sim_logic import checked_state
+
+    state, client, key = checked_state(tmp_path)
+    window = DLG.MainDialog(None, state)
+    try:
+        index = next(i for i, fid in enumerate(window._finding_ids)
+                     if state.finding(fid).kind == "impedance")
+        window.findings.Select(index)
+        monkeypatch.setattr(DLG.wx, "MessageBox", lambda *a, **k: DLG.wx.YES)
+        window.on_field_solver(None)
+        assert len([c for c in client.calls if c[0] == "submit_job"]) == 1
+        assert window.sims_list.GetItemCount() == 1
+        assert "free queue" in window.sims_list.GetItemText(0, 1)
+        assert window.go_pro_button.IsShown()
+        for _ in range(3):
+            state.sim_apply(state.sim_read(state.sim_poll_targets()))
+        window._fill_sims()
+        assert window.sims_list.GetItemText(0, 1).startswith("width for 50.0 Ω: 0.318 mm")
+    finally:
+        window._stop_poller()
+        window.Destroy()

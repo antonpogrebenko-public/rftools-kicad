@@ -265,3 +265,19 @@ def test_the_report_shows_the_last_board_check_and_runs_none(tmp_path):
     assert "Last board check" in html and "to fix" in html
     assert 'data-action="check_show"' not in html
     assert len(state.services.client.calls) == calls
+
+
+def test_the_report_shows_kept_simulation_results_and_submits_nothing(tmp_path):
+    """openspec kicad-simulations 4.6."""
+    from rftools_kicad import webui as U
+    from tests.test_sim_logic import pdn_state
+
+    state, client = pdn_state(tmp_path)
+    state.set_load("Power2A", load="U1", current="2")
+    state.sim_start("pdn:Power2A")
+    state.sim_apply(state.sim_read(state.sim_poll_targets()))
+    submits = len([c for c in client.calls if c[0] == "submit_job"])
+    html = U.page(U.Session(state), theme="light", controls=False)
+    assert "Power delivery" in html and "4 × 100nF/0402" in html
+    assert 'data-action="sim_ask"' not in html
+    assert len([c for c in client.calls if c[0] == "submit_job"]) == submits

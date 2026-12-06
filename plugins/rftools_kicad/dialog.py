@@ -161,11 +161,37 @@ class MainDialog(wx.Dialog):
         self.fix_button = wx.Button(page, label="Write to class…")
         self.fix_button.Bind(wx.EVT_BUTTON, self.on_fix)
         buttons.Add(self.show_button, 0, wx.RIGHT, gap)
-        buttons.Add(self.fix_button, 0)
+        buttons.Add(self.fix_button, 0, wx.RIGHT, gap)
+        self.fs_button = wx.Button(page, label="Check with the field solver")
+        self.fs_button.Bind(wx.EVT_BUTTON, self.on_field_solver)
+        self.pdn_button = wx.Button(page, label="Simulate power delivery…")
+        self.pdn_button.Bind(wx.EVT_BUTTON, self.on_power_delivery)
+        buttons.Add(self.fs_button, 0, wx.RIGHT, gap)
+        buttons.Add(self.pdn_button, 0)
         sizer.Add(buttons, 0, wx.ALL, gap)
+        # Simulations (openspec kicad-simulations): one row per run, polled off the UI thread.
+        sizer.Add(_bold(wx.StaticText(page, label="Simulations")), 0, wx.ALL, gap)
+        self.sims_list = wx.ListCtrl(page, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.LC_HRULES)
+        for index, (head, width) in enumerate((("Run", 260), ("Status or result", 820))):
+            self.sims_list.InsertColumn(index, head, width=self.FromDIP(width))
+        self.sims_list.SetMinSize(self.FromDIP(wx.Size(-1, 120)))
+        sizer.Add(self.sims_list, 0, wx.EXPAND | wx.ALL, gap)
+        sim_buttons = wx.BoxSizer(wx.HORIZONTAL)
+        self.sim_write_button = wx.Button(page, label="Write result to class…")
+        self.sim_write_button.Bind(wx.EVT_BUTTON, self.on_sim_write)
+        self.sim_cancel_button = wx.Button(page, label="Stop waiting")
+        self.sim_cancel_button.Bind(wx.EVT_BUTTON, self.on_sim_cancel)
+        self.go_pro_button = wx.Button(page, label="Go Pro →")
+        self.go_pro_button.Bind(wx.EVT_BUTTON, self.on_go_pro)
+        for b in (self.sim_write_button, self.sim_cancel_button, self.go_pro_button):
+            sim_buttons.Add(b, 0, wx.RIGHT, gap)
+        sizer.Add(sim_buttons, 0, wx.ALL, gap)
         page.SetSizer(sizer)
         page.SetupScrolling(scroll_x=False)
         self._fill_check()
+        self._fill_sims()
+        if self.state.sim_poll_targets():  # runs left waiting last time are read again
+            wx.CallAfter(self._ensure_poller)
 
     def _fill_check(self) -> None:
         state = self.state
@@ -191,6 +217,102 @@ class MainDialog(wx.Dialog):
                 self.findings.SetItemTextColour(index, WARN)
             self._finding_ids.append(finding.id)
         self.check_page.Layout()
+
+    # ── Simulations ──────────────────────────────────────────────────────────
+
+    def _fill_sims(self) -> None:
+        from rftools_kicad.dialog_logic import FREE_QUEUE_TEXT
+
+        self.sims_list.DeleteAllItems()
+        self._sim_keys = []
+        queued_free = False
+        for key, entry in self.state.sims.items():
+            index = self.sims_list.InsertItem(self.sims_list.GetItemCount(), _sim_label(key))
+            text, free_wait = _sim_text(self.state, key, entry)
+            queued_free = queued_free or free_wait
+            self.sims_list.SetItem(index, 1, text)
+            self._sim_keys.append(key)
+        self.go_pro_button.Show(queued_free)
+        self.go_pro_button.SetToolTip(FREE_QUEUE_TEXT)
+        self.check_page.Layout()
+
+    def _start_sim(self, key: str) -> None:
+        text, why = self.state.sim_estimate(key)
+        if text is None:
+            wx.MessageBox(why or "This simulation cannot run.", TITLE,
+                          wx.OK | wx.ICON_INFORMATION, self)
+            return
+        if wx.MessageBox(f"{text}\n\nRun it?", TITLE, wx.YES_NO | wx.ICON_QUESTION,
+                         self) != wx.YES:
+            return
+        said = self.state.sim_start(key)
+        if said != "Submitted.":
+            wx.MessageBox(said, TITLE, wx.OK | wx.ICON_WARNING, self)
+        self._fill_sims()
+        self._ensure_poller()
+
+    def _ensure_poller(self) -> None:
+        from rftools_kicad.poller import TICK_MS, Poller
+
+        if getattr(self, "poller", None) is None:
+            self.poller = Poller(self.state, lambda keys: self._fill_sims(),
+                                 call_after=wx.CallAfter)
+            self._poll_timer = wx.Timer(self)
+            self.Bind(wx.EVT_TIMER, self.poller.tick, self._poll_timer)
+            self._poll_timer.Start(TICK_MS)
+            self.Bind(wx.EVT_WINDOW_DESTROY, self._stop_poller)
+
+    def _stop_poller(self, event: Any = None) -> None:
+        if getattr(self, "poller", None) is not None:
+            self.poller.close()
+            self._poll_timer.Stop()
+        if event is not None:
+            event.Skip()
+
+    def on_field_solver(self, event: Any) -> None:
+        finding = self._selected_finding()
+        key = self.state.fs_job(finding)[0] if finding else None
+        if key is None:
+            wx.MessageBox("Select an impedance finding first.", TITLE,
+                          wx.OK | wx.ICON_INFORMATION, self)
+            return
+        self._start_sim(key)
+
+    def on_power_delivery(self, event: Any) -> None:
+        classes = [name for name, why in self.state.pdn_classes() if not why]
+        if not classes:
+            wx.MessageBox("Enter a supply voltage for a power class, on a board with two planes "
+                          "in the layer model.", TITLE, wx.OK | wx.ICON_INFORMATION, self)
+            return
+        with PowerDeliveryDialog(self, self.state, classes) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            name = dialog.apply()
+        self._start_sim(f"pdn:{name}")
+
+    def _selected_sim(self) -> str | None:
+        index = self.sims_list.GetFirstSelected()
+        return self._sim_keys[index] if 0 <= index < len(getattr(self, "_sim_keys", [])) else None
+
+    def on_sim_write(self, event: Any) -> None:
+        key = self._selected_sim()
+        if key is None:
+            wx.MessageBox("Select a finished field-solver run first.", TITLE,
+                          wx.OK | wx.ICON_INFORMATION, self)
+            return
+        self._preview(*self.state.sim_preview(key))
+
+    def on_sim_cancel(self, event: Any) -> None:
+        key = self._selected_sim()
+        if key is not None:
+            wx.MessageBox(self.state.sim_cancel(key), TITLE, wx.OK | wx.ICON_INFORMATION, self)
+            self._fill_sims()
+
+    def on_go_pro(self, event: Any) -> None:
+        from rftools_kicad.browser import open_url
+        from rftools_kicad.dialog_logic import GO_PRO_URL
+
+        open_url(GO_PRO_URL, wx_module=wx)
 
     def _selected_finding(self) -> str | None:
         index = self.findings.GetFirstSelected()
@@ -621,6 +743,96 @@ class MainDialog(wx.Dialog):
     def _confirm(self, preview: Any) -> bool:
         with PreviewDialog(self, preview) as dialog:
             return dialog.ShowModal() == wx.ID_OK
+
+
+def _sim_label(key: str) -> str:
+    kind, name, *rest = key.split(":")
+    if kind == "pdn":
+        return f"Power delivery · {name}"
+    return f"Field solver · {name} on {rest[0] if rest else ''}"
+
+
+def _sim_text(state: DialogState, key: str, entry: dict) -> tuple:
+    """``(status or result text, whether it waits in the free queue)``."""
+    from rftools_kicad.dialog_logic import FREE_QUEUE_TEXT
+    from rftools_kicad.simulations import FIELD_SOLVER, hz_text
+
+    status = entry.get("status")
+    if status in ("queued", "submitting", "processing") and entry.get("watching") is False:
+        return "Running on rftools.io; the result appears when you next open the plugin.", False
+    if status in ("queued", "submitting"):
+        if entry.get("paid"):
+            return "Starting the run…", False
+        pos, total = entry.get("queuePosition"), entry.get("queueTotal")
+        head = (f"#{pos} of {total} in the free queue" if isinstance(pos, int) and pos > 1
+                and total else "Waiting in the free queue")
+        return f"{head}. {FREE_QUEUE_TEXT} Go Pro →", True
+    if status == "processing":
+        return "Running…", False
+    if status == "completed" and entry.get("summary"):
+        s, meta = entry["summary"], entry.get("meta") or {}
+        old = " (made for the board's old values)" if state.sim_stale(key) else ""
+        if entry.get("kind") == FIELD_SOLVER:
+            what = "gap" if meta.get("solveFor") == "spacing" else "width"
+            value = s.get("value_mm")
+            text = (f"{what} for {meta.get('target')} Ω: {value:.3f} mm · "
+                    f"{s.get('achieved') or 0:.2f} Ω · εeff {s.get('eps') or 0:.3f}"
+                    if value is not None else "no solution")
+            return text + old, False
+        verdict = ("target met" if s.get("passes") else
+                   f"target not met (+{(s.get('violation') or 0):.1f} dB at "
+                   f"{hz_text(s.get('worstHz'))})")
+        return f"{verdict}; decoupling: {', '.join(s.get('caps') or ()) or 'none'}{old}", False
+    return str(entry.get("error") or status or ""), False
+
+
+class PowerDeliveryDialog(wx.Dialog):
+    """The power delivery questions: class, load (list or selection), current, ripple."""
+
+    def __init__(self, parent: Any, state: DialogState, classes: list) -> None:
+        super().__init__(parent, title="Simulate power delivery")
+        self.state = state
+        gap = self.FromDIP(6)
+        grid = wx.FlexGridSizer(cols=2, vgap=gap, hgap=gap)
+        self.cls = wx.Choice(self, choices=classes)
+        self.cls.SetSelection(0)
+        refs = [f.reference for f in state.footprint_choices()]
+        self.load = wx.Choice(self, choices=refs)
+        current = state.load_answer(classes[0], "load")
+        if current in refs:
+            self.load.SetSelection(refs.index(current))
+        use = wx.Button(self, label="Use selection")
+        use.Bind(wx.EVT_BUTTON, self.on_use_selection)
+        self.current = wx.TextCtrl(self, value=state.load_answer(classes[0], "current"))
+        self.ripple = wx.TextCtrl(self, value=state.load_answer(classes[0], "ripple", "5"))
+        load_row = wx.BoxSizer(wx.HORIZONTAL)
+        load_row.Add(self.load, 1, wx.RIGHT, gap)
+        load_row.Add(use, 0)
+        for label, control in (("Power class", self.cls), ("Load", load_row),
+                               ("Transient current (A)", self.current),
+                               ("Allowed ripple (%)", self.ripple)):
+            grid.Add(wx.StaticText(self, label=label), 0, wx.ALIGN_CENTER_VERTICAL)
+            grid.Add(control, 1, wx.EXPAND)
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(grid, 1, wx.ALL | wx.EXPAND, gap * 2)
+        sizer.Add(self.CreateButtonSizer(wx.OK | wx.CANCEL), 0, wx.ALL | wx.EXPAND, gap)
+        self.SetSizerAndFit(sizer)
+
+    def on_use_selection(self, event: Any) -> None:
+        name = self.cls.GetStringSelection()
+        message = self.state.use_selection(name)
+        ref = self.state.load_answer(name, "load")
+        index = self.load.FindString(ref) if ref else wx.NOT_FOUND
+        if index != wx.NOT_FOUND:
+            self.load.SetSelection(index)
+        else:
+            wx.MessageBox(message, TITLE, wx.OK | wx.ICON_INFORMATION, self)
+
+    def apply(self) -> str:
+        name = self.cls.GetStringSelection()
+        self.state.set_load(name, load=self.load.GetStringSelection(),
+                            current=self.current.GetValue(), ripple=self.ripple.GetValue())
+        return name
 
 
 class PreviewDialog(wx.Dialog):

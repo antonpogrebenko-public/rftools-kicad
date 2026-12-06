@@ -209,10 +209,34 @@ class WebDialog(wx.Dialog):
             if self.session.state.has_key:  # as the native dialog does on opening
                 self.session.state.refresh_usage()
                 self.run_script(webui.update_script(self.session, ("header", "footer")))
+            self._start_polling()
         elif answer.close:
+            self._stop_polling()
             self.EndModal(wx.ID_CLOSE)
         elif answer.script:
             self.run_script(answer.script)
+
+    def _start_polling(self) -> None:
+        """Runs waiting or running on rftools.io are read off the UI thread, and only
+        their panels redrawn (openspec kicad-simulations, D4)."""
+        from rftools_kicad.poller import TICK_MS, Poller
+
+        self.poller = Poller(
+            self.session.state,
+            lambda keys: self.run_script(webui.poll_script(self.session, keys)),
+            call_after=wx.CallAfter,
+        )
+        self._poll_timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, self.poller.tick, self._poll_timer)
+        self._poll_timer.Start(TICK_MS)
+        self.Bind(wx.EVT_WINDOW_DESTROY, self._stop_polling)
+
+    def _stop_polling(self, event: Any = None) -> None:
+        if getattr(self, "poller", None) is not None:
+            self.poller.close()
+            self._poll_timer.Stop()
+        if event is not None:
+            event.Skip()
 
     def on_timeout(self) -> None:
         if not self.ready and self.IsModal():
