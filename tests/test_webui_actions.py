@@ -508,3 +508,95 @@ def test_no_second_run_is_offered_while_one_waits(tmp_path):
     assert 'data-action="sim_ask"' not in U.render_regions(session)["main"]
     U.handle(session, {"action": "sim_cancel", "key": key}, FakeUi())
     assert 'data-action="sim_ask"' in U.render_regions(session)["main"]
+
+
+# ── Welcome calls and "See plans" (openspec free-allowance, D9) ──────────────
+
+PLANS_BUTTON = ('<button type="button" class="btn" data-action="open" '
+                'data-href="https://rftools.io/pricing/?src=kicad_quota">See plans</button>')
+
+
+def _header(tmp_path, **usage):
+    state, _ = project_state(tmp_path)
+    state.usage = dict(tier="free", resetAt="2027-01-01T00:00:00Z", **usage)
+    return U.render_regions(U.start(state))["header"]
+
+
+def test_a_new_accounts_meter_counts_the_welcome_calls(tmp_path):
+    from rftools_kicad.api import normalise_usage
+    from tests.support import NEW_ACCOUNT_USAGE
+
+    state, _ = project_state(tmp_path)
+    state.usage = normalise_usage(NEW_ACCOUNT_USAGE)
+    header = U.render_regions(U.start(state))["header"]
+    assert "<strong>30 of 30</strong> left" in header
+    assert "5 this month · 25 welcome calls" in header
+    assert header.count('<i class="f">') == 5  # full
+
+
+def test_the_meter_mid_bank_keeps_its_total(tmp_path):
+    header = _header(tmp_path, allowance=5, used=5, remaining=20,
+                     bank={"granted": 25, "used": 5, "remaining": 20, "spendable": True})
+    assert "<strong>20 of 30</strong> left" in header
+    assert "0 this month · 20 welcome calls" in header
+
+
+def test_the_meter_without_a_bank_is_the_months(tmp_path):
+    header = _header(tmp_path, allowance=5, used=2, remaining=3, bank=None)
+    assert "<strong>3 of 5</strong> left" in header and "welcome" not in header
+    spent = _header(tmp_path, allowance=5, used=5, remaining=0,
+                    bank={"granted": 25, "used": 25, "remaining": 0, "spendable": True})
+    assert "<strong>0 of 5</strong> left" in spent and "welcome" not in spent
+
+
+def _refused_run(tmp_path, error):
+    state, _ = project_state(tmp_path)
+    state.services.client.errors = [error, error]
+    state.set_form("HighSpeed", selected=True, impedance_target="50")
+    state.run()
+    return U.Session(state, step="results"), state
+
+
+def test_a_spent_allowance_in_a_run_offers_see_plans(tmp_path):
+    from tests.support import api_error
+
+    session, state = _refused_run(tmp_path, api_error("quota"))
+    main = U.render_regions(session)["main"]
+    assert main.count(PLANS_BUTTON) == 1
+    assert "They reset on 2026-10-01." in main  # the text keeps the reset date
+    ui = FakeUi()
+    U.handle(session, {"action": "open", "href": "https://rftools.io/pricing/?src=kicad_quota"},
+             ui)
+    assert ui.opened == ["https://rftools.io/pricing/?src=kicad_quota"]
+    from rftools_kicad.report import render
+
+    assert "See plans" not in render(state)  # the report has no controls
+
+
+def test_other_refusals_offer_no_plans(tmp_path):
+    from tests.support import api_error
+
+    for name, error in (("auth", api_error("auth")),
+                        ("rate", api_error("rate", retry_after=3600)),
+                        ("offline", api_error("offline"))):
+        (tmp_path / name).mkdir()
+        session, state = _refused_run(tmp_path / name, error)
+        assert state.refusals, name
+        assert "See plans" not in U.render_regions(session)["main"], name
+
+
+def test_a_spent_allowance_at_check_board_offers_see_plans(tmp_path):
+    from tests.support import api_error
+
+    session, state, _ = _check_session(tmp_path)
+    ui = FakeUi()
+    U.handle(session, {"action": "step", "step": "check"}, ui)
+    U.handle(session, {"action": "form", "name": "Power", "field": "current", "value": "2"}, ui)
+    state.services.client.errors = [api_error("quota", overage_url="https://rftools.io/o")]
+    U.handle(session, {"action": "check_run"}, ui)
+    main = U.render_regions(session)["main"]
+    assert main.count(PLANS_BUTTON) == 1
+    assert "reset on 2026-10-01" in main and "https://rftools.io/o" in main
+    state.services.client.errors = [api_error("auth")]
+    U.handle(session, {"action": "check_run"}, ui)
+    assert "See plans" not in U.render_regions(session)["main"]

@@ -60,7 +60,7 @@ Every calculation is a call to the rftools.io API, which needs a key.
 
 1. In the plugin's dialog, click **Get a free key**. It opens `https://rftools.io/dashboard/?newKey=1&client=kicad-plugin`. Sign in or create a free account, and a key labelled for the KiCad plugin is created.
 2. Paste the key into the dialog and click **Save key**. The plugin first checks the key with a usage request, which costs nothing, and saves it only if rftools.io accepts it.
-3. The header shows the key's public id (`rfc_` and 8 characters) beside the tier, and the calls left. Click it to open the key panel again: to change the key, check the allowance, or **Forget key** to remove it from this computer. A key saved earlier stays saved when the plugin is reinstalled.
+3. The header shows the key's public id (`rfc_` and 8 characters) beside the tier, and the calls left. While the account has welcome calls, they are counted in, and a second line splits them, such as "5 this month · 25 welcome calls". Click it to open the key panel again: to change the key, check the allowance, or **Forget key** to remove it from this computer. A key saved earlier stays saved when the plugin is reinstalled.
 
 The key is kept in a settings file that only you can read:
 
@@ -105,7 +105,7 @@ If rftools.io refuses a call, the dialog says why and what to do, above the resu
 
 | Refusal | The dialog shows |
 |---|---|
-| Monthly allowance spent | when it resets, and where to get more calls |
+| Monthly allowance spent (and the welcome calls, if any) | when the monthly calls reset, where to get more calls, and a **See plans** button that opens the pricing page |
 | Key not accepted | the key link |
 | Too many requests | how long to wait |
 | No connection | that rftools.io could not be reached, and any cached results |
@@ -192,7 +192,7 @@ Each figure is one API call:
 
 The same figure asked for twice, such as the two outer layers of a symmetric board, is sent once. Results are kept for seven days in a local cache (`~/Library/Caches/rftools-kicad/`, `~/.cache/rftools-kicad/` or `%LOCALAPPDATA%\rftools-kicad\`), so running the same thing again costs nothing. Checking the allowance costs nothing either.
 
-Before each run, the dialog states the most calls the run will use and how many remain this month. A run asks for targets and currents first, so if the allowance runs out midway it was spent on the answers. The free tier has **5 calls a month**. For example, a four-layer board needs 8 calls for a first run with a 50 Ω class and a 90 Ω pair on two layers each, plus a current and a via check for each; ticking Z₀ adds one call per layer. See [rftools.io/pricing](https://rftools.io/pricing) for more calls.
+Before each run, the dialog states the most calls the run will use and how many remain. A run asks for targets and currents first, so if the allowance runs out midway it was spent on the answers. The free tier has **5 calls a month**. A new free account may also get a one-time set of **welcome calls**, spent only after the month's calls and not renewed; the header counts them in, so such an account reads, for example, "30 of 30 left" with "5 this month · 25 welcome calls" beneath. The figures come from rftools.io, never from the plugin. For example, a four-layer board needs 8 calls for a first run with a 50 Ω class and a 90 Ω pair on two layers each, plus a current and a via check for each; ticking Z₀ adds one call per layer. When the calls are spent, the refusal says when the monthly calls reset and offers **See plans**, which opens [rftools.io/pricing](https://rftools.io/pricing/?src=kicad_quota) in your browser.
 
 ## What is sent to rftools.io
 

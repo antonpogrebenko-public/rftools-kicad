@@ -70,7 +70,7 @@ def test_usage_is_read_without_a_metered_call(model):
     usage, refusal = make_api(client).usage()
     assert refusal is None
     assert usage == {"tier": "free", "period": "2026-09", "resetAt": "2026-10-01T00:00:00Z",
-                     "allowance": 50, "used": 10, "remaining": 40}
+                     "allowance": 50, "used": 10, "remaining": 40, "bank": None}
     assert client.metered == []
 
 
@@ -420,3 +420,63 @@ def test_a_job_is_submitted_read_and_its_result_fetched():
     result, _ = api.fetch_result(done["resultUrl"])
     assert result == {"summary": {"passes": True}}
     assert api.requests == 1  # reads are not metered
+
+
+# ── Welcome calls (openspec free-allowance, D9) ──────────────────────────────
+
+
+def test_the_usage_read_keeps_the_bank(model):
+    from tests.support import NEW_ACCOUNT_USAGE
+
+    usage, _ = make_api(FakeClient(usage=dict(NEW_ACCOUNT_USAGE))).usage()
+    assert usage["remaining"] == 30 and usage["allowance"] == 5
+    assert usage["bank"] == {"granted": 25, "used": 0, "remaining": 25, "spendable": True}
+    assert A.calls_total(usage) == 30 and A.month_calls_left(usage) == 5
+    assert A.bank_calls_left(usage) == 25
+
+
+def test_a_month_paid_call_keeps_the_last_bank(model):
+    from tests.support import NEW_ACCOUNT_USAGE
+
+    def calculate(slug, inputs):  # headers without X-Usage-Bank: the month paid
+        return C.CalculateResult(
+            slug=slug, values={"impedance": 50.0}, warnings=[], errors=[], provenance={},
+            usage=C.Usage(allowance=5, used=1, remaining=4, reset_at="2027-01-01T00:00:00Z"))
+
+    api = make_api(FakeClient(calculate=calculate, usage=dict(NEW_ACCOUNT_USAGE)))
+    api.usage()
+    assert api.run(single_ended(model, "F.Cu", 0.2)).ok
+    assert api.last_usage["used"] == 1 and api.last_usage["remaining"] == 4 + 25
+    assert api.last_usage["bank"]["remaining"] == 25 and api.last_usage["tier"] == "free"
+
+
+def test_merge_usage_takes_the_bank_header_and_keeps_what_it_leaves_out():
+    old = A.normalise_usage(dict(USAGE, allowance=5, used=5, remaining=21,
+                                 bank={"granted": 25, "used": 4, "remaining": 21,
+                                       "spendable": True}))
+    header = A.normalise_usage(C.Usage(allowance=5, used=5, remaining=20, reset_at="x",
+                                       bank=C.Bank(remaining=20, spendable=True)))
+    merged = A.merge_usage(old, header)
+    assert merged["bank"] == {"granted": 25, "used": 4, "remaining": 20, "spendable": True}
+    assert merged["remaining"] == 20 and A.calls_total(merged) == 30
+    assert A.merge_usage(None, A.normalise_usage(USAGE))["remaining"] == 40  # no bank
+
+
+def test_a_spent_bank_is_counted_against_the_month_alone():
+    spent = A.normalise_usage(dict(USAGE, allowance=5, used=5, remaining=0,
+                                   bank={"granted": 25, "used": 25, "remaining": 0,
+                                         "spendable": True}))
+    assert A.calls_total(spent) == 5
+    unspendable = A.normalise_usage(dict(USAGE, bank={"granted": 25, "used": 0,
+                                                      "remaining": 25, "spendable": False}))
+    assert A.calls_total(unspendable) == 50 and A.bank_calls_left(unspendable) == 0
+
+
+def test_a_402_with_both_spent_names_the_welcome_calls():
+    refusal = A.classify(api_error("quota", bank={"granted": 25, "remaining": 0}))
+    assert refusal.kind == A.QUOTA and refusal.reason == "allowance"
+    assert "for this month and its welcome calls are used up" in refusal.message
+    assert "The monthly calls reset on 2026-10-01." in refusal.message
+    assert "https://rftools.io/pricing" in refusal.message  # the route to more calls stays
+    plain = A.classify(api_error("quota"))
+    assert "welcome" not in plain.message and "They reset on 2026-10-01." in plain.message

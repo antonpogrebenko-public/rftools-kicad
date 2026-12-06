@@ -163,7 +163,7 @@ class Api:
             refusal = self._refusal(exc)
             return None, refusal
         usage = normalise_usage(raw)
-        self.last_usage = usage
+        self.last_usage = usage  # the usage read is whole: no bank in it means none
         return usage, None
 
     # ── The board check ──────────────────────────────────────────────────────
@@ -187,8 +187,7 @@ class Api:
                         self._sleep(wait)
                         continue
                 return None, self._refusal(exc, what="board check")
-            if usage is not None:
-                self.last_usage = normalise_usage(usage)
+            self._note_usage(usage)
             return results, None
 
     # ── Simulations (openspec kicad-simulations, D1) ─────────────────────────
@@ -217,9 +216,7 @@ class Api:
             job = self._client.submit_job(job_type, params)
         except Exception as exc:
             return None, self._job_refusal(exc, f"submit {job_type}")
-        usage = getattr(self._client, "last_usage", None)
-        if usage is not None:
-            self.last_usage = normalise_usage(usage)
+        self._note_usage(getattr(self._client, "last_usage", None))
         return job, None
 
     def get_job(self, job_id: str) -> tuple[dict | None, Refusal | None]:
@@ -303,10 +300,14 @@ class Api:
             response = normalise_solve(result)
         else:
             raise ValueError(f"unknown computation kind {computation.kind!r}")
-        usage = getattr(result, "usage", None)
-        if usage is not None:
-            self.last_usage = normalise_usage(usage)
+        self._note_usage(getattr(result, "usage", None))
         return response
+
+    def _note_usage(self, usage: Any) -> None:
+        """Keep a metered response's usage, with the last bank heard of when it names
+        none (a call the month paid for carries no ``X-Usage-Bank``)."""
+        if usage is not None:
+            self.last_usage = merge_usage(self.last_usage, normalise_usage(usage))
 
     def _refusal(self, exc: BaseException, computation: Computation | None = None,
                  what: str = "usage") -> Refusal:
@@ -394,9 +395,17 @@ def classify(
         reset_at = getattr(exc, "reset_at", None)
         upgrade = getattr(exc, "upgrade_url", None) or UPGRADE_URL
         overage = getattr(exc, "overage_url", None)
-        parts = ["This account's rftools.io API calls for this month are used up."]
-        if reset_at:
-            parts.append(f"They reset on {reset_date(reset_at)}.")
+        bank = _bank_dict(getattr(exc, "bank", None))
+        if bank and bank.get("granted") and not bank.get("remaining"):
+            # The month and the welcome calls are both spent; only the month's come back.
+            parts = ["This account's rftools.io API calls for this month and its welcome "
+                     "calls are used up."]
+            if reset_at:
+                parts.append(f"The monthly calls reset on {reset_date(reset_at)}.")
+        else:
+            parts = ["This account's rftools.io API calls for this month are used up."]
+            if reset_at:
+                parts.append(f"They reset on {reset_date(reset_at)}.")
         parts.append(f"More calls: {upgrade}")
         if overage:
             parts.append(f"or turn on pay-as-you-go calls: {overage}")
@@ -505,12 +514,18 @@ def normalise_solve(result: Any) -> dict:
 
 
 def normalise_usage(usage: Any) -> dict:
-    """The usage figures from a client Usage or a dict."""
+    """The usage figures from a client Usage or a dict.
+
+    ``allowance`` and ``used`` are the month's; ``remaining`` counts the welcome
+    calls too while the bank is spendable; ``bank`` is ``{granted, used,
+    remaining, spendable}`` (a field the source did not give is None), or None.
+    """
     allowance = _int(_get(usage, "allowance"))
     used = _int(_get(usage, "used"))
+    bank = _bank_dict(_get(usage, "bank"))
     remaining = _get(usage, "remaining")
     if remaining is None and allowance is not None and used is not None:
-        remaining = max(0, allowance - used)
+        remaining = max(0, allowance - used) + bank_calls_left({"bank": bank})
     return {
         "tier": _get(usage, "tier"),
         "period": _get(usage, "period"),
@@ -518,6 +533,70 @@ def normalise_usage(usage: Any) -> dict:
         "allowance": allowance,
         "used": used,
         "remaining": _int(remaining),
+        "bank": bank,
+    }
+
+
+def merge_usage(old: dict | None, new: dict) -> dict:
+    """*old* updated with what a metered response's usage *new* says.
+
+    A response names no tier, and names the bank only when the bank paid for the
+    call or on a 402: what *new* leaves out stands as *old* had it. With a bank
+    known, ``remaining`` is the month's calls left plus the bank's.
+    """
+    old = old or {}
+    merged = {**old, **{k: v for k, v in new.items() if v is not None}}
+    old_bank, new_bank = old.get("bank") or None, new.get("bank") or None
+    if new_bank is not None and old_bank is not None:
+        merged["bank"] = {**old_bank, **{k: v for k, v in new_bank.items() if v is not None}}
+    else:
+        merged["bank"] = new_bank or old_bank
+    allowance, used = merged.get("allowance"), merged.get("used")
+    if merged["bank"] is not None and allowance is not None and used is not None:
+        merged["remaining"] = max(0, allowance - used) + bank_calls_left(merged)
+    return merged
+
+
+def bank_calls_left(usage: dict | None) -> int:
+    """The welcome calls the bank can still pay for: 0 without a spendable bank."""
+    bank = (usage or {}).get("bank") or {}
+    left = bank.get("remaining")
+    return max(0, int(left)) if bank.get("spendable") and isinstance(left, int) else 0
+
+
+def calls_total(usage: dict | None) -> int | None:
+    """What the calls left are counted against: the month's allowance, plus the
+    welcome calls granted while the bank has calls left. So a new account reads
+    "30 of 30", and the figure does not jump as the bank drains."""
+    usage = usage or {}
+    allowance = usage.get("allowance")
+    if allowance is None:
+        return None
+    left = bank_calls_left(usage)
+    if not left:
+        return allowance
+    granted = (usage.get("bank") or {}).get("granted")
+    return allowance + (granted if isinstance(granted, int) and granted >= left else left)
+
+
+def month_calls_left(usage: dict | None) -> int | None:
+    """The month's calls left, without the welcome calls; None when unknown."""
+    usage = usage or {}
+    allowance, used = usage.get("allowance"), usage.get("used")
+    if allowance is None or used is None:
+        return None
+    return max(0, allowance - used)
+
+
+def _bank_dict(bank: Any) -> dict | None:
+    if bank is None:
+        return None
+    spendable = _get(bank, "spendable")
+    return {
+        "granted": _int(_get(bank, "granted")),
+        "used": _int(_get(bank, "used")),
+        "remaining": _int(_get(bank, "remaining")),
+        "spendable": spendable if isinstance(spendable, bool) else None,
     }
 
 

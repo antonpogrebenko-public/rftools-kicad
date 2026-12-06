@@ -573,7 +573,8 @@ class MainDialog(wx.Dialog):
         self.stale.SetLabel(
             (self.state.stale_reason or STALE_LAYERS) if self.state.results_stale else ""
         )
-        self.refusal_text.SetLabel("\n".join(self.state.refusals))
+        # The text alone, the pricing address in it: the wx fallback has no "See plans".
+        self.refusal_text.SetLabel("\n".join(r.message for r in self.state.refusals))
         self.refusal_text.Wrap(self.FromDIP(1100))
         self.results_page.Layout()
 

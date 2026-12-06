@@ -17,6 +17,14 @@ plain dataclasses (:class:`CalculateResult`, :class:`SolveResult`,
 :class:`Usage`); a metered result carries the account's usage from the
 response's ``X-Usage-*`` headers.
 
+**Welcome calls** (openspec free-allowance, D9). An account may hold a
+one-time bank of calls, spent after the month's (:class:`Bank`). ``GET
+/usage`` describes it in full and counts its calls in ``remaining``; a
+response's ``X-Usage-Bank`` carries only the calls it has left, and only on a
+call the bank paid for and on a 402. A call the month paid for leaves the bank
+as it was, so the client keeps the last bank it heard of (:attr:`Client.bank`)
+and counts it in the ``remaining`` it reads from headers without one.
+
 **TLS.** KiCad's bundled Python on macOS has no CA certificates of its own, so
 :func:`ssl_context` adds certifi's bundle (a declared requirement) to what the
 default context trusts (the system's certificates on Windows and Linux, and
@@ -27,7 +35,7 @@ default context trusts (the system's certificates on Windows and Linux, and
 
     401, 403     AuthError       key_url (the body's keyUrl, when it names one)
     402          QuotaError      reason, limit, used, reset_at, upgrade_url,
-                                 overage_url, retry_after (Retry-After)
+                                 overage_url, retry_after (Retry-After), bank
     404          NotFound
     400, 422     RequestError    param, failures ({param, reason} per field named)
     429          RateLimitError  retry_after, limit, window_seconds, upgrade_url
@@ -91,10 +99,45 @@ RESULT_HOSTS = frozenset({
 
 
 @dataclass(frozen=True)
+class Bank:
+    """The account's welcome calls: granted once, spent after the month's calls.
+
+    ``GET /usage`` gives every field; ``X-Usage-Bank`` only ``remaining`` (it is
+    sent only while the bank is spendable); a 402's body ``granted`` and
+    ``remaining``. A field a source does not give is None.
+    """
+
+    granted: int | None = None
+    used: int | None = None
+    remaining: int | None = None
+    spendable: bool | None = None
+
+    @property
+    def calls_left(self) -> int:
+        """The calls the bank can still pay for: 0 unless it is spendable."""
+        return max(0, self.remaining or 0) if self.spendable else 0
+
+
+def merge_bank(new: Bank | None, old: Bank | None) -> Bank | None:
+    """*new*, with what it does not say taken from *old* (the last bank heard of)."""
+    if new is None or old is None:
+        return new if new is not None else old
+    return Bank(
+        granted=old.granted if new.granted is None else new.granted,
+        used=old.used if new.used is None else new.used,
+        remaining=old.remaining if new.remaining is None else new.remaining,
+        spendable=old.spendable if new.spendable is None else new.spendable,
+    )
+
+
+@dataclass(frozen=True)
 class Usage:
     """The account's usage: from ``GET /usage``, or a metered response's headers.
 
-    ``tier`` and ``period`` come only from ``GET /usage``.
+    ``tier`` and ``period`` come only from ``GET /usage``. ``allowance`` and
+    ``used`` are the month's; ``remaining`` counts the welcome calls too, while
+    the bank is spendable. ``bank`` is None when the account has none (or, from
+    headers, when none has been heard of).
     """
 
     allowance: int | None = None
@@ -103,6 +146,7 @@ class Usage:
     reset_at: str | None = None
     tier: str | None = None
     period: str | None = None
+    bank: Bank | None = None
 
 
 @dataclass(frozen=True)
@@ -179,9 +223,12 @@ class QuotaError(ApiError):
         required: int | None = None,
         purchase_url: str | None = None,
         renews_at: str | None = None,
+        bank: Bank | None = None,
         **kw: Any,
     ) -> None:
         super().__init__(message, **kw)
+        #: The welcome calls, when the account has a bank (``granted`` and ``remaining``).
+        self.bank = bank
         #: The service's own sentence; for a credit shortfall (``reason`` "credits",
         #: openspec kicad-simulations) it names the credits and where to get more.
         self.detail = detail
@@ -300,6 +347,10 @@ class Client:
         self._opener = opener
         #: The account's usage as the latest metered response reported it.
         self.last_usage: Usage | None = None
+        #: The welcome calls as last heard of: from the usage read, a response's
+        #: ``X-Usage-Bank`` or a 402's body. A call the month paid for carries no
+        #: ``X-Usage-Bank`` and leaves this as it was.
+        self.bank: Bank | None = None
         #: Hosts a result link may point at (:data:`RESULT_HOSTS`; a test server in tests).
         self.result_hosts = RESULT_HOSTS
 
@@ -405,6 +456,8 @@ class Client:
     def usage(self) -> Usage:
         """The account's allowance, used and remaining this month (never metered)."""
         data, _ = self._request("GET", "/usage", None)
+        # The usage read says whether there is a bank at all: absent means none.
+        self.bank = _bank(data.get("bank"))
         return Usage(
             allowance=_int(data.get("allowance")),
             used=_int(data.get("used")),
@@ -412,6 +465,7 @@ class Client:
             reset_at=_str(data.get("resetAt")),
             tier=_str(data.get("tier")),
             period=_str(data.get("period")),
+            bank=self.bank,
         )
 
     # ── HTTP ─────────────────────────────────────────────────────────────────
@@ -423,9 +477,10 @@ class Client:
         max_retries = self.max_retries if retries is None else retries
         while True:
             status, headers, raw = self._exchange(method, path, body, timeout=timeout)
-            usage = usage_from_headers(headers)
+            usage = usage_from_headers(headers, self.bank)
             if usage is not None:
                 self.last_usage = usage
+                self.bank = usage.bank
             if 200 <= status < 300:
                 data = _json_object(raw)
                 if data is None:
@@ -439,7 +494,10 @@ class Client:
                 log.info("rftools.io answered HTTP %s; retrying in %.0f s.", status, wait)
                 self._sleep(wait)
                 continue
-            raise error_for_response(status, headers, raw, key=self._api_key)
+            error = error_for_response(status, headers, raw, key=self._api_key)
+            if isinstance(error, QuotaError) and error.bank is not None:
+                self.bank = merge_bank(error.bank, self.bank)
+            raise error
 
     def _exchange(self, method: str, path: str, body: dict | None,
                   timeout: float | None = None) -> tuple:
@@ -531,6 +589,7 @@ def error_for_response(
             required=_int(body.get("required")),
             purchase_url=_str(body.get("purchaseUrl")),
             renews_at=_str(body.get("renewsAt")),
+            bank=_bank(body.get("bank")),
             **common,
         )
     if status == 429:
@@ -578,16 +637,39 @@ def transport_error(exc: BaseException, timeout: float | None = None) -> Transpo
     return TransportError(f"Could not reach rftools.io ({type(reason).__name__}: {reason}).")
 
 
-def usage_from_headers(headers: Any) -> Usage | None:
-    """The usage a metered response reports in ``X-Usage-*``, or None without them."""
+def usage_from_headers(headers: Any, bank: Bank | None = None) -> Usage | None:
+    """The usage a metered response reports in ``X-Usage-*``, or None without them.
+
+    *bank* is the last bank heard of. ``X-Usage-Bank`` replaces its calls left
+    (the header is sent only while the bank is spendable); without the header
+    the call was the month's, and *bank* stands as it was. ``remaining`` is the
+    month's calls left plus the bank's.
+    """
     fields = _lower(headers)
     allowance = _int_text(fields.get("x-usage-allowance"))
     used = _int_text(fields.get("x-usage-used"))
     reset_at = (fields.get("x-usage-reset") or "").strip()
     if allowance is None or used is None or not reset_at:
         return None
-    return Usage(allowance=allowance, used=used, remaining=max(0, allowance - used),
-                 reset_at=reset_at)
+    left = _int_text(fields.get("x-usage-bank"))
+    if left is not None:
+        bank = merge_bank(Bank(remaining=max(0, left), spendable=True), bank)
+    remaining = max(0, allowance - used) + (bank.calls_left if bank is not None else 0)
+    return Usage(allowance=allowance, used=used, remaining=remaining,
+                 reset_at=reset_at, bank=bank)
+
+
+def _bank(value: Any) -> Bank | None:
+    """A :class:`Bank` from a body's ``bank`` object; None when there is none."""
+    if not isinstance(value, Mapping):
+        return None
+    spendable = value.get("spendable")
+    return Bank(
+        granted=_int(value.get("granted")),
+        used=_int(value.get("used")),
+        remaining=_int(value.get("remaining")),
+        spendable=spendable if isinstance(spendable, bool) else None,
+    )
 
 
 def _calculate_result(data: Mapping[str, Any], usage: Usage | None) -> CalculateResult:

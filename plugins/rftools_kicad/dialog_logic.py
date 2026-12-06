@@ -22,8 +22,9 @@ holds and tests without a display:
 (d) the run: one :class:`ResultRow` per planned figure with the class's
     current value, the suggested value, the value the API achieved, the
     formula reference, the range flag with the bound crossed, the engine
-    version and whether the cache answered; refusals are listed, and rows
-    computed before a refusal stay;
+    version and whether the cache answered; refusals are listed (each a
+    :class:`Refusal`, so its kind is known: a spent allowance offers the plans
+    page, :func:`offers_plans`), and rows computed before a refusal stay;
 (e) the net-class write: the proposals the results support, the preview, the
     confirmed write and the restore, all through :mod:`rftools_kicad.netclasses`.
     On a KiCad that cannot take a write (10.0.6 and earlier, or a version
@@ -47,7 +48,18 @@ from rftools_kicad import board_geometry as G
 from rftools_kicad import checks as C
 from rftools_kicad import netclasses as N
 from rftools_kicad import simulations as SIM
-from rftools_kicad.api import Api, Figure, Refusal, normalise_usage, read_figure
+from rftools_kicad.api import (
+    QUOTA,
+    Api,
+    Figure,
+    Refusal,
+    bank_calls_left,
+    calls_total,
+    merge_usage,
+    month_calls_left,
+    normalise_usage,
+    read_figure,
+)
 from rftools_kicad.budget import (
     FIGURE_CURRENT,
     FIGURE_DIFF_IMPEDANCE,
@@ -223,7 +235,7 @@ class ResultRow:
 @dataclass(frozen=True)
 class RunSummary:
     rows: tuple
-    refusals: tuple
+    refusals: tuple  # Refusal, once per message
     requests: int  # metered requests made
     message: str = ""
 
@@ -259,6 +271,8 @@ class DialogState:
         self.usage: dict | None = None
         self.usage_refusal: Refusal | None = None
         self.results: tuple = ()
+        #: The run's refusals (:class:`Refusal`), once per message: the kind beside
+        #: the message, so a spent allowance can offer the plans page.
         self.refusals: tuple = ()
         self.results_stale = False
         #: Why the results no longer match the board (shown above them).
@@ -544,7 +558,7 @@ class DialogState:
         self.usage_refusal = None
         message = f"Saved key {public_id(text)}."
         if self.usage and self.usage.get("remaining") is not None:
-            message += f" {self._remaining_text()} remain this month."
+            message += f" {self._remaining_text()}."
         if self.services.settings.key_source == SOURCE_ENVIRONMENT:
             message += " RFTOOLS_API_KEY is set, and the plugin uses it instead."
         return True, message
@@ -589,10 +603,12 @@ class DialogState:
             cached=cached,
             total=len(computations),
             remaining=usage.get("remaining"),
-            allowance=usage.get("allowance"),
+            allowance=calls_total(usage),
             used=usage.get("used"),
             reset_at=usage.get("resetAt"),
             usage_refusal=self.usage_refusal,
+            month_left=month_calls_left(usage),
+            welcome_left=bank_calls_left(usage) or None,
         )
 
     def budget_line(self) -> str:
@@ -630,11 +646,17 @@ class DialogState:
         return True, message
 
     def _remaining_text(self) -> str:
+        """"3 of 5 remain this month", or with welcome calls "30 of 30 remain: 5 this
+        month and 25 welcome calls" (every number from the usage read)."""
         usage = self.usage or {}
         text = f"{usage.get('remaining')}"
-        if usage.get("allowance") is not None:
-            text += f" of {usage['allowance']}"
-        return text
+        total = calls_total(usage)
+        if total is not None:
+            text += f" of {total}"
+        welcome, month = bank_calls_left(usage), month_calls_left(usage)
+        if welcome and month is not None:
+            return f"{text} remain: {month} this month and {welcome} welcome calls"
+        return f"{text} remain this month"
 
     # ── (d) The run ──────────────────────────────────────────────────────────
 
@@ -682,16 +704,16 @@ class DialogState:
         self.results = tuple(rows)
         self.results_stale = False
         self.stale_reason = ""
-        seen = []
+        seen: dict = {}
         for row in rows:
             if row.refusal is not None and row.refusal.message not in seen:
-                seen.append(row.refusal.message)
-        self.refusals = tuple(seen)
+                seen[row.refusal.message] = row.refusal
+        self.refusals = tuple(seen.values())
         if api.last_usage is not None:
-            # A call's usage headers carry no tier: keep what the usage read said
-            # (the header lost "API" after a run, retest 2026-12-05).
-            fresh = {k: v for k, v in api.last_usage.items() if v is not None}
-            self.usage = {**(self.usage or {}), **fresh}
+            # A call's usage headers carry no tier, nor the bank on a call the month
+            # paid for: keep what the usage read said (the header lost "API" after a
+            # run, retest 2026-12-05).
+            self.usage = merge_usage(self.usage, api.last_usage)
         return RunSummary(self.results, self.refusals, api.requests - before)
 
     def _problem_row(self, item: PlannedItem) -> ResultRow:
@@ -1053,10 +1075,15 @@ class DialogState:
         if usage.get("remaining") is not None:
             left = usage["remaining"]
             text += f"; {left:,} left"
+            welcome, month = bank_calls_left(usage), month_calls_left(usage)
+            if welcome and month is not None:
+                text += f": {month:,} this month"
             if usage.get("resetAt"):
                 from rftools_kicad.api import reset_date
 
                 text += f" (resets {reset_date(usage['resetAt'])})"
+            if welcome and month is not None:
+                text += f" and {welcome:,} welcome calls"
         return text + "."
 
     def run_board_check(self) -> str:
@@ -1081,8 +1108,7 @@ class DialogState:
         api.reset()
         results, refusal = api.board_check(list(plan.checks))
         if api.last_usage is not None:
-            fresh = {k: v for k, v in api.last_usage.items() if v is not None}
-            self.usage = {**(self.usage or {}), **fresh}
+            self.usage = merge_usage(self.usage, api.last_usage)
         if refusal is not None:
             if refusal.status == 404:
                 refusal = replace(refusal, message=(
@@ -1336,8 +1362,7 @@ class DialogState:
             return error or ""
         record, refusal = api.submit_job(job_type, job.params)
         if api.last_usage is not None:
-            fresh = {k: v for k, v in api.last_usage.items() if v is not None}
-            self.usage = {**(self.usage or {}), **fresh}
+            self.usage = merge_usage(self.usage, api.last_usage)
         if refusal is not None:
             self.sims[key] = {"key": key, "status": "refused", "error": refusal.message,
                               "date": _now()}
@@ -1499,6 +1524,15 @@ def waits_behind_others(entry: dict) -> bool:
     pos = entry.get("queuePosition")
     return isinstance(pos, int) and not isinstance(pos, bool) and pos > 1
 GO_PRO_URL = "https://rftools.io/pricing/?src=kicad_queue"
+#: Where "See plans" goes from a spent allowance (openspec free-allowance, D9).
+PLANS_URL = "https://rftools.io/pricing/?src=kicad_quota"
+
+
+def offers_plans(refusal: Refusal | None) -> bool:
+    """Whether *refusal* is a spent allowance (a 402 for the month's calls, the welcome
+    calls included), which shows "See plans". Not a key, a rate limit, a credit
+    shortfall or no connection."""
+    return refusal is not None and refusal.kind == QUOTA and refusal.reason == "allowance"
 SIM_POLL_FAST_S, SIM_POLL_SLOW_S, SIM_POLL_FAST_FOR_S = 2.0, 5.0, 30.0
 
 

@@ -26,12 +26,15 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from rftools_kicad import __version__
+from rftools_kicad.api import bank_calls_left, calls_total, month_calls_left
 from rftools_kicad.budget import count
 from rftools_kicad.dialog_logic import (
     MANUAL,
     OK,
+    PLANS_URL,
     STALE_LAYERS,
     DialogState,
+    offers_plans,
 )
 from rftools_kicad.settings import redact
 
@@ -196,7 +199,9 @@ def _header(session: Session, controls: bool) -> str:
 
 def _allowance(state: DialogState, controls: bool) -> str:
     usage = state.usage or {}
-    remaining, allowance = usage.get("remaining"), usage.get("allowance")
+    # The calls left count the welcome calls; while there are any, so does what
+    # they are counted against, so a new account reads "30 of 30" (D9).
+    remaining, allowance = usage.get("remaining"), calls_total(usage)
     if not state.has_key:
         rows = '<div class="row"><span class="eyebrow">No key yet</span></div>'
     elif remaining is None or not allowance:
@@ -210,12 +215,17 @@ def _allowance(state: DialogState, controls: bool) -> str:
         meter = "".join('<i class="f"></i>' if i < filled else "<i></i>" for i in range(cells))
         reset = str(usage.get("resetAt") or "")[:10]
         key_id = state.services.settings.key_id
+        welcome, month = bank_calls_left(usage), month_calls_left(usage)
+        split = (f'<div class="row split">{e(count(month))} this month · '
+                 f"{e(count(welcome))} welcome calls</div>"
+                 if welcome and month is not None else "")
         rows = (
             f'<div class="row"><span class="eyebrow">{e(usage.get("tier") or "")}</span>'
             + (f'<span class="keyid">{e(key_id)}…</span>' if key_id else "")
             + f'<div class="meter">{meter}</div></div>'
             f'<div class="row"><strong>{e(count(remaining))} of {e(count(allowance))}</strong>'
             " left" + (f" · resets {e(reset)}" if reset else "") + "</div>"
+            + split
         )
     if controls:
         return f'<button type="button" class="allow" data-action="key">{rows}</button>'
@@ -365,7 +375,7 @@ def _check(session: Session, controls: bool) -> str:
     )
     parts = [head]
     if state.check_refusal is not None:
-        parts.append(f'<div class="callout warn">{e(state.check_refusal.message)}</div>')
+        parts.append(_refusal_callout(state.check_refusal, controls))
     elif state.check_message:
         parts.append(f'<div class="callout">{e(state.check_message)}</div>')
     if state.check_stale and state.check_findings:
@@ -725,10 +735,19 @@ def _results(session: Session, controls: bool) -> str:
         body = '<div class="cards">' + "".join(_card(row) for row in state.results) + "</div>"
     # Above the cards: after a 402 mid-run the reason and the way to more calls
     # were below a wall of empty cards (review 2026-12-05).
-    refusals = "".join(f'<div class="callout warn">{e(r)}</div>' for r in state.refusals)
+    refusals = "".join(_refusal_callout(r, controls) for r in state.refusals)
     if refusals:
         refusals = '<div class="head"><h2>Refusals</h2></div>' + refusals
     return head + stale + refusals + body
+
+
+def _refusal_callout(refusal: Any, controls: bool) -> str:
+    """A refusal's explanation; a spent allowance adds "See plans", which opens the
+    pricing page (openspec free-allowance, D9). The report, without controls, keeps
+    the address in the text alone."""
+    plans = (f'<button type="button" class="btn" data-action="open" data-href="{e(PLANS_URL)}">'
+             "See plans</button>" if controls and offers_plans(refusal) else "")
+    return f'<div class="callout warn">{e(refusal.message)}{plans}</div>'
 
 
 def split_value(text: str) -> tuple:

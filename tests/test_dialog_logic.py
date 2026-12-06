@@ -371,7 +371,9 @@ def test_a_402_mid_run_keeps_what_was_computed_and_says_how_to_get_more(tmp_path
     assert rows[1].ok and rows[2].ok
     assert rows[3].status == D.REFUSED
     assert rows[0].status == D.REFUSED and rows[4].status == D.REFUSED  # nothing more is asked
-    [message] = summary.refusals
+    [refusal] = summary.refusals
+    message = refusal.message
+    assert D.offers_plans(refusal)  # the kind is kept beside the message
     assert "used up" in message and "reset on 2026-10-01" in message
     assert "https://rftools.io/pricing" in message and "overage=1" in message
     assert summary.requests == 3
@@ -906,3 +908,21 @@ def test_routed_on_falls_back_when_the_board_cannot_say(tmp_path):
 
     state = state_for(tmp_path, board=Board())
     assert state.forms["HighSpeed"].layer == state.trace_layers()[0]
+
+
+# ── Welcome calls (openspec free-allowance, D9) ──────────────────────────────
+
+
+def test_the_budget_counts_the_welcome_calls_and_names_both(tmp_path):
+    from rftools_kicad.api import normalise_usage
+    from tests.support import NEW_ACCOUNT_USAGE
+
+    state = state_for(tmp_path, layer_model(four_layer()))
+    state.set_form("HighSpeed", selected=True, impedance_target="50")
+    state.usage = normalise_usage(NEW_ACCOUNT_USAGE)
+    budget = state.budget()
+    assert (budget.remaining, budget.allowance) == (30, 30)
+    assert "30 of 30 remain: 5 this month, resetting 2027-01-01, and 25 welcome calls." \
+        in budget.text()
+    assert "30 left: 5 this month (resets 2027-01-01) and 25 welcome calls." \
+        in state.check_cost_line()

@@ -238,6 +238,18 @@ USAGE = {
     "remaining": 40,
 }
 
+#: ``GET /usage`` for a new free account with its welcome calls (openspec
+#: free-allowance, D8): ``remaining`` counts the bank's calls too.
+NEW_ACCOUNT_USAGE = {
+    "tier": "free",
+    "period": "2026-12",
+    "resetAt": "2027-01-01T00:00:00Z",
+    "allowance": 5,
+    "used": 0,
+    "remaining": 30,
+    "bank": {"granted": 25, "used": 0, "remaining": 25, "spendable": True},
+}
+
 
 def calc_response(slug: str, inputs: dict, values: dict) -> dict:
     provenance = dict(PROVENANCE, inputs=dict(inputs))
@@ -524,6 +536,11 @@ def api_error(kind: str, **fields):
         body = dict(QUOTA_BODY, resetAt=fields.get("reset_at", QUOTA_BODY["resetAt"]),
                     upgradeUrl=fields.get("upgrade_url", QUOTA_BODY["upgradeUrl"]),
                     overageUrl=fields.get("overage_url"))
+        if fields.get("bank"):  # the welcome calls (openspec free-allowance, D8)
+            body["bank"] = dict(fields["bank"])
+            body["detail"] = ("This account's 5 API calls for September and its "
+                              f"{fields['bank']['granted']} welcome calls are used. "
+                              "The monthly calls reset on 2026-10-01.")
         return answer_error(402, body, {"Retry-After": str(fields.get("retry_after", 3600))})
     if kind == "auth":
         body = {"detail": "This API key is not valid. It may have been revoked.",

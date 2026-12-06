@@ -129,11 +129,13 @@ class Budget:
     calls: int  # the most calls the run will spend: one per uncached computation
     cached: int  # computations the result cache answers for nothing
     total: int  # distinct computations in the plan
-    remaining: int | None = None
-    allowance: int | None = None
+    remaining: int | None = None  # the month's calls left plus the welcome calls
+    allowance: int | None = None  # what ``remaining`` is counted against
     used: int | None = None
     reset_at: str | None = None
     usage_refusal: Refusal | None = None
+    month_left: int | None = None  # the month's calls left alone
+    welcome_left: int | None = None  # the welcome calls left; None without any
 
     @property
     def fits(self) -> bool | None:
@@ -151,6 +153,9 @@ class Budget:
         if self.allowance is not None:
             left += f" of {count(self.allowance)}"
         reset = f", resetting {reset_date(self.reset_at)}" if self.reset_at else ""
+        if self.welcome_left and self.month_left is not None:
+            return (f"{calls}; {left} remain: {count(self.month_left)} this month{reset}, "
+                    f"and {count(self.welcome_left)} welcome calls.")
         return f"{calls}; {left} remain this month{reset}."
 
 

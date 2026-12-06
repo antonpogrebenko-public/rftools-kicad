@@ -431,3 +431,61 @@ def test_a_credit_shortfall_and_the_concurrency_limit_keep_their_fields(service)
     with pytest.raises(C.RateLimitError) as limited:
         client.submit_job("pdn_impedance", {})
     assert (limited.value.pending, limited.value.limit) == (3, 3)
+
+
+# ── Welcome calls (openspec free-allowance, D9) ──────────────────────────────
+
+BANK_USAGE = dict(USAGE, allowance=5, used=0, remaining=30,
+                  bank={"granted": 25, "used": 0, "remaining": 25, "spendable": True})
+
+
+def test_the_usage_read_carries_the_bank(service):
+    service.answer(200, BANK_USAGE)
+    client = service.client()
+    usage = client.usage()
+    assert usage.bank == C.Bank(granted=25, used=0, remaining=25, spendable=True)
+    assert (usage.allowance, usage.used, usage.remaining) == (5, 0, 30)  # remaining: bank in
+    assert client.bank == usage.bank
+
+
+def test_a_usage_read_without_a_bank_forgets_one(service):
+    service.answer(200, BANK_USAGE)
+    service.answer(200, USAGE)
+    client = service.client()
+    client.usage()
+    assert client.usage().bank is None and client.bank is None
+
+
+def test_x_usage_bank_counts_in_remaining_and_its_absence_keeps_the_last(service):
+    month = {"X-Usage-Allowance": "5", "X-Usage-Reset": "2027-01-01T00:00:00Z"}
+    answer = calc_response("microstrip-impedance", MICROSTRIP, {"impedance": 80.9})
+    service.answer(200, BANK_USAGE)
+    service.answer(200, answer, dict(month, **{"X-Usage-Used": "1"}))  # the month paid
+    service.answer(200, answer, dict(month, **{"X-Usage-Used": "5", "X-Usage-Bank": "20"}))
+    service.answer(200, answer, dict(month, **{"X-Usage-Used": "5"}))  # no header: not zero
+    client = service.client()
+    client.usage()
+    first = client.calculate("microstrip-impedance", MICROSTRIP).usage
+    assert first.remaining == 4 + 25 and first.bank.remaining == 25
+    banked = client.calculate("microstrip-impedance", MICROSTRIP).usage
+    assert banked.remaining == 20
+    assert banked.bank == C.Bank(granted=25, used=0, remaining=20, spendable=True)
+    kept = client.calculate("microstrip-impedance", MICROSTRIP).usage
+    assert kept.remaining == 20 and kept.bank.remaining == 20
+    assert client.last_usage == kept
+
+
+def test_a_402_carries_the_bank(service):
+    body = dict(QUOTA_BODY, bank={"granted": 25, "remaining": 0},
+                detail="This account's 5 API calls for September and its 25 welcome calls "
+                       "are used. The monthly calls reset on 2026-10-01.")
+    service.answer(402, body, {"Retry-After": "86400", "X-Usage-Allowance": "5",
+                               "X-Usage-Used": "5", "X-Usage-Reset": "2026-10-01T00:00:00Z",
+                               "X-Usage-Bank": "0"})
+    client = service.client()
+    with pytest.raises(C.QuotaError) as info:
+        client.calculate("microstrip-impedance", MICROSTRIP)
+    assert info.value.bank == C.Bank(granted=25, remaining=0)
+    assert "welcome calls" in info.value.detail
+    assert client.last_usage.remaining == 0
+    assert client.bank == C.Bank(granted=25, remaining=0, spendable=True)
