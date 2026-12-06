@@ -368,8 +368,19 @@ def _separation(model: Any, upper: str, lower: str) -> tuple:
 
 
 def plane_pairs(model: Any) -> list:
-    """Adjacent plane pairs of the layer model, top to bottom: ``(upper, lower, separation m)``."""
+    """Adjacent plane pairs of the layer model, top to bottom: ``(upper, lower, separation m)``.
+
+    While the planes are only the adjacency proposal (KiCad gives no layer types, so
+    every copper layer is a plane to its neighbours), the outer layers carry the
+    parts and are left out when at least two inner layers remain: a top signal layer
+    is no rail's plane (the founder's board, 2026-12-06, defaulted to F.Cu / In1.Cu)."""
+    from rftools_kicad.stackup import PLANES_FROM_ADJACENCY
+
     order = [c.name for c in model.copper if c.name in model.planes]
+    if model.plane_source == PLANES_FROM_ADJACENCY:
+        inner = [c.name for c in model.copper if c.name in model.planes and not c.outer]
+        if len(inner) >= 2:
+            order = inner
     pairs = []
     for upper, lower in zip(order, order[1:]):
         try:

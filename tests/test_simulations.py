@@ -151,7 +151,7 @@ def four():
 
 def test_the_plane_pair_defaults_to_the_closest_and_follows_the_pour():
     model = layer_model(golden_case("G2")["stackup"])
-    model = model.with_planes(model.copper_names)  # every copper layer a plane
+    model = model.with_planes(model.copper_names)  # every copper layer a plane, chosen
     pairs = S.plane_pairs(model)
     assert len(pairs) == 5
     closest = min(pairs, key=lambda p: p[2])
@@ -245,3 +245,18 @@ def test_the_outline_is_the_edge_cuts_bounding_box():
              NS(pos=NS(x=100, y=100), size=NS(x=0, y=40))]
     board = NS(get_shapes=lambda: edges + [silk], get_item_bounding_box=lambda items: boxes)
     assert G.outline(board) == ((100.0, 100.0, 160.0, 140.0), True)
+
+
+def test_the_adjacency_guess_leaves_the_outer_layers_out_of_plane_pairs():
+    stackup = json.loads(json.dumps(golden_case("G2")["stackup"]))
+    for entry in stackup["layers"]:
+        entry.pop("role", None)  # as KiCad gives it: no layer types
+    model = layer_model(stackup)
+    pairs = S.plane_pairs(model)
+    assert all("F.Cu" not in p[:2] and "B.Cu" not in p[:2] for p in pairs)
+    assert S.default_plane_pair(model) == ("In2.Cu", "In3.Cu")
+
+
+def test_a_two_layer_guess_keeps_its_only_pair():
+    model = layer_model(golden_case("G1")["stackup"])
+    assert [p[:2] for p in S.plane_pairs(model)] == [("F.Cu", "B.Cu")]
